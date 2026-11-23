@@ -7,7 +7,7 @@
   'use strict';
   const FORMAT = 'idol-tracker-backup';
   const SCHEMA_VERSION = 7;
-  const APP_VERSION = '1.3.3';
+  const APP_VERSION = '1.3.6';
   const MAX_MONEY = 99999999999999;
   const IMAGE_FIELDS = new Set(['image', 'image_name', 'photo', 'photo_name', 'images', 'photos', 'image_files', 'image_data', 'photo_data', 'image_url', 'photo_url', 'image_path', 'photo_path']);
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -83,14 +83,19 @@
   function kind(item) {
     if (item.type === 'phone') return 'phone';
     if (item.type === 'merch') return 'merch';
+    if (item.type === 'special_drink') return 'special_drink';
     if (item.type === 'group' || item.cheki_type === 'group') return 'group';
     return item.cheki_type === 'multi' ? 'multi' : 'individual';
+  }
+  function isProduct(item) {
+    const k = kind(item);
+    return k === 'merch' || k === 'special_drink';
   }
   function isGroupItem(item) {
     return kind(item) === 'group' || (kind(item) === 'phone' && (item.cheki_type === 'group' || (!item.member && !item.member_id && !!item.group_name)));
   }
   function isPhone(item, event) {
-    return kind(item) === 'phone' || (kind(item) !== 'merch' && form(item, event && event.event_type, event) === 'phone');
+    return kind(item) === 'phone' || (!isProduct(item) && form(item, event && event.event_type, event) === 'phone');
   }
   function names(value) {
     const source = Array.isArray(value) ? value : String(value || '').split(/[,，、;；\n]/);
@@ -102,8 +107,33 @@
   }
   function itemName(item) {
     if (kind(item) === 'multi') return participants(item).join(' / ');
+    if (kind(item) === 'special_drink') return String(item.item_name || '特调');
     if (isGroupItem(item)) return String(item.group_name || item.member || '未命名');
     return String(item.member || item.group_name || item.item_name || '未命名');
+  }
+  function linkedMemberIds(item, state) {
+    if (isProduct(item)) {
+      return Array.isArray(item.merch_member_ids) && item.merch_member_ids.length
+        ? item.merch_member_ids.slice()
+        : names(item.merch_members).map(n => resolveMember(state, n).id);
+    }
+    return participantIds(item);
+  }
+  function itemGroups(item, state, event) {
+    if (kind(item) === 'merch') return names(item.affiliated_groups || item.affiliated_group);
+    if (kind(item) === 'special_drink') {
+      const explicit = names(item.affiliated_groups || item.affiliated_group);
+      if (explicit.length) return explicit;
+      const inferred = [];
+      for (const id of linkedMemberIds(item, state)) {
+        const prof = resolveMember(state, id);
+        const role = (event && event.member_roles || []).find(r => roleMatches(r, prof.id) || (!r.member_id && r.member === prof.name));
+        if (role && role.group) inferred.push(role.group);
+        else if (prof.groups && prof.groups.length) inferred.push(prof.groups[0]);
+      }
+      return names(inferred);
+    }
+    return interactionGroups(item, state, event);
   }
   function validateAvatar(value, label) {
     const avatar = value == null ? '' : value;
@@ -167,6 +197,18 @@
         const id=participantIds(item)[index];
         if (!catalog.has(id)) catalog.set(id, { id,name,aliases:[],archived:false,groups:[],color:'#FFFFFF',avatar:'',first_met:'',social_accounts:[],note:'' });
       });
+      if (isProduct(item)) {
+        const mNames = names(item.merch_members);
+        const mIds = Array.isArray(item.merch_member_ids) ? item.merch_member_ids.map(String) : [];
+        const len = Math.max(mNames.length, mIds.length);
+        for (let idx = 0; idx < len; idx++) {
+          const name = String(mNames[idx] || mIds[idx] || '');
+          const id = mIds[idx] || legacyMemberId(name);
+          if (name && !catalog.has(id) && (mIds[idx] || !Array.from(catalog.values()).some(p => p.name === name))) {
+            catalog.set(id, { id,name,aliases:[],archived:false,groups:[],color:'#FFFFFF',avatar:'',first_met:'',social_accounts:[],note:'' });
+          }
+        }
+      }
     }
     const result=Array.from(catalog.values()).sort((a,b)=>a.name.localeCompare(b.name,'zh')||a.id.localeCompare(b.id));
     catalogCache.set(state,result);return result;
@@ -259,7 +301,7 @@
           const links=participants(item).map((name,index)=>link(name,item.member_ids&&item.member_ids[index]));
           item.members=links.map(role=>role.member);item.member_ids=links.map(role=>role.member_id);
           if(new Set(item.member_ids).size!==item.member_ids.length)fail('多人特典不能重复同一成员');
-        }else if(kind(item)==='merch'){
+        }else if(isProduct(item)){
           if(item.merch_members!=null||item.merch_member_ids!=null){
             const rawNames=names(item.merch_members);
             const rawIds=Array.isArray(item.merch_member_ids)?item.merch_member_ids.map(String):[];
@@ -268,8 +310,12 @@
             for(let idx=0;idx<totalLen;idx++){const res=link(rawNames[idx]||rawIds[idx],rawIds[idx]);entries.set(res.member_id,res.member);}
             item.merch_member_ids=Array.from(entries.keys());
             item.merch_members=Array.from(entries.values());
+            if(item.merch_member_ids.some(id=>typeof id!=='string'||!id||id.length>300))fail('成员编号无效');
           }
           if(item.merch_organizers!=null)item.merch_organizers=names(item.merch_organizers);
+          if(kind(item)==='special_drink'&&!(item.merch_member_ids&&item.merch_member_ids.length)&&!names(item.affiliated_groups||item.affiliated_group).length){
+            fail('特调需至少绑定一位成员或一个团体');
+          }
         }
         if(participantIds(item).some(id=>typeof id!=='string'||!id||id.length>300))fail('成员编号无效');
         item.participant_groups=(item.participant_groups||[]).map(role=>Object.assign({},role,link(role.member,role.member_id)));
@@ -308,7 +354,7 @@
     return Object.assign({cheki:'普通切',signed:'签名切',unsigned:'无签切',online:'电切',theme:'主题切',homework:'宿题/主题',other:'其它特典'},Object.fromEntries((state.config.benefit_types||[]).map(type=>['custom:'+type.id,type.label])));
   }
   function isPhoto(item,state,event) {
-    if(isPhone(item,event))return false;
+    if(isProduct(item)||isPhone(item,event))return false;
     const format=form(item,event.event_type,event);
     return ['cheki','signed','unsigned','online','theme'].includes(format)||(state.config.benefit_types||[]).some(type=>'custom:'+type.id===format&&type.counts_as_photo);
   }
@@ -390,7 +436,7 @@
       for(const item of event.interactions){
         if((kind(item)==='individual'||(kind(item)==='phone'&&!isGroupItem(item)))&&item.member_id===profile.id)item.member=name;
         if(kind(item)==='multi')item.members=item.members.map((member,index)=>item.member_ids[index]===profile.id?name:member);
-        if(kind(item)==='merch'&&Array.isArray(item.merch_member_ids))item.merch_members=(item.merch_members||[]).map((member,index)=>item.merch_member_ids[index]===profile.id?name:member);
+        if(isProduct(item)&&Array.isArray(item.merch_member_ids))item.merch_members=(item.merch_members||[]).map((member,index)=>item.merch_member_ids[index]===profile.id?name:member);
         for(const role of item.participant_groups||[])if(role.member_id===profile.id)role.member=name;
       }
     }
@@ -412,7 +458,7 @@
           item.member_ids=Array.from(entries.keys());item.members=Array.from(entries.values());
           if(item.member_ids.length===1){item.cheki_type='individual';item.member_id=item.member_ids[0];item.member=item.members[0];delete item.member_ids;delete item.members;}
         }
-        if(kind(item)==='merch'&&Array.isArray(item.merch_member_ids)){
+        if(isProduct(item)&&Array.isArray(item.merch_member_ids)){
           const mEntries=new Map();
           item.merch_member_ids.forEach((id,index)=>{const key=id===sourceId?targetId:id;if(!mEntries.has(key))mEntries.set(key,key===targetId?target.name:(item.merch_members||[])[index]||target.name);});
           item.merch_member_ids=Array.from(mEntries.keys());item.merch_members=Array.from(mEntries.values());
@@ -433,6 +479,7 @@
   }
   function memberSummary(state,key,options) {
     const profile=resolveMember(state,key),rows=interactionRows(state,Object.assign({},options,{member:profile.id}));
+    const allRows=interactionRows(state,Object.assign({},options,{member:profile.id,includeExtras:true}));
     const metric=memberMetrics(state,options).find(row=>row.id===profile.id)||{count:0,cost:0};
     const forms=new Map(),months=new Map(),days=new Set();
     for(const row of rows){
@@ -441,13 +488,63 @@
       const label=benefitLabel(row.item,state,row.event);
       forms.set(label,(forms.get(label)||0)+count(row.item));months.set(month,(months.get(month)||0)+count(row.item));
     }
-    return {count:metric.count,phoneCount:metric.phone_count||0,cost:metric.cost,records:rows.length,days:days.size,average:rows.length?Math.round(metric.cost/rows.length):0,first:rows.length?rows[rows.length-1].date:'',latest:rows.length?rows[0].date:'',forms:Array.from(forms,([name,count])=>({name,count})),months:Array.from(months,([name,count])=>({name,count})).sort((a,b)=>b.name.localeCompare(a.name))};
+    let merchCount=0,merchCost=0,specialDrinkCount=0,specialDrinkCost=0;
+    for(const row of allRows){
+      if(!isProduct(row.item))continue;
+      const mIds=linkedMemberIds(row.item,state),idx=mIds.indexOf(profile.id);
+      const total=itemTotal(row.item),qty=count(row.item);
+      const share=mIds.length&&idx>=0?Math.floor(total/mIds.length)+(idx<total%mIds.length?1:0):0;
+      if(kind(row.item)==='merch'){merchCount=safe(merchCount+qty);merchCost=safe(merchCost+share);}
+      else{specialDrinkCount=safe(specialDrinkCount+qty);specialDrinkCost=safe(specialDrinkCost+share);}
+    }
+    const inPersonRows=allRows.filter(row=>kind(row.item)!=='merch');
+    const first=inPersonRows.length?inPersonRows[inPersonRows.length-1].date:(allRows.length?allRows[allRows.length-1].date:'');
+    const latest=allRows.length?allRows[0].date:'';
+    return {count:metric.count,phoneCount:metric.phone_count||0,merchCount,merchCost,specialDrinkCount,specialDrinkCost,cost:metric.cost,totalCost:safe(metric.cost+merchCost+specialDrinkCost),records:allRows.length,days:days.size,average:rows.length?Math.round(metric.cost/rows.length):0,first,latest,forms:Array.from(forms,([name,count])=>({name,count})),months:Array.from(months,([name,count])=>({name,count})).sort((a,b)=>b.name.localeCompare(a.name))};
   }
   function groupSummary(state,name,options) {
-    const rows=interactionRows(state,Object.assign({},options,{group:name}));let cost=0,shared=0;const members=new Map();
-    const groupCheki={count:0,cost:0},groupPhone={count:0,cost:0};
+    const rows=interactionRows(state,Object.assign({},options,{group:name,includeExtras:true}));let cost=0,shared=0;const members=new Map();
+    const groupCheki={count:0,cost:0},groupPhone={count:0,cost:0},groupSpecialDrink={count:0,cost:0},groupMerch={count:0,cost:0};
+    const ensureMember=id=>{if(!members.has(id))members.set(id,{id,name:resolveMember(state,id).name,count:0,chekiCount:0,phoneCount:0,specialDrinkCount:0,merchCount:0,cost:0});return members.get(id);};
     for(const row of rows){
       const amount=itemTotal(row.item),qty=count(row.item),phone=isPhone(row.item,row.event);cost=safe(cost+amount);
+      if(isProduct(row.item)){
+        const k=kind(row.item),mIds=linkedMemberIds(row.item,state),explicit=names(row.item.affiliated_groups||row.item.affiliated_group);
+        if(k==='special_drink'&&!explicit.length&&mIds.length){
+          mIds.forEach((id,index)=>{
+            const gList=identityGroups(row.item,state,row.event,id);
+            if(!gList.includes(name))return;
+            const share=Math.floor(amount/mIds.length)+(index<amount%mIds.length?1:0);
+            const gIdx=gList.indexOf(name);
+            const gShare=Math.floor(share/gList.length)+(gIdx<share%gList.length?1:0);
+            shared=safe(shared+gShare);
+            const member=ensureMember(id);
+            member.count=safe(member.count+qty);
+            member.specialDrinkCount=safe(member.specialDrinkCount+qty);
+            member.cost=safe(member.cost+gShare);
+          });
+          continue;
+        }
+        const gList=itemGroups(row.item,state,row.event),gIdx=gList.indexOf(name);
+        const gShare=gList.length?Math.floor(amount/gList.length)+(gIdx>=0&&gIdx<amount%gList.length?1:0):amount;
+        shared=safe(shared+gShare);
+        if(!mIds.length){
+          const bucket=k==='special_drink'?groupSpecialDrink:groupMerch;
+          bucket.count=safe(bucket.count+qty);bucket.cost=safe(bucket.cost+gShare);
+          continue;
+        }
+        const inGroupIds=mIds.filter(id=>(resolveMember(state,id).groups||[]).includes(name)||identityGroups(row.item,state,row.event,id).includes(name));
+        const targets=inGroupIds.length?inGroupIds:mIds;
+        targets.forEach((id,index)=>{
+          const share=Math.floor(gShare/targets.length)+(index<gShare%targets.length?1:0);
+          const member=ensureMember(id);
+          member.count=safe(member.count+qty);
+          if(k==='special_drink')member.specialDrinkCount=safe(member.specialDrinkCount+qty);
+          else member.merchCount=safe(member.merchCount+qty);
+          member.cost=safe(member.cost+share);
+        });
+        continue;
+      }
       if(isGroupItem(row.item)){
         shared=safe(shared+amount);
         if(phone){groupPhone.count=safe(groupPhone.count+qty);groupPhone.cost=safe(groupPhone.cost+amount);}
@@ -459,15 +556,14 @@
         if(!identityGroups(row.item,state,row.event,id).includes(name))return;
         const share=Math.floor(amount/ids.length)+(index<amount%ids.length?1:0);
         shared=safe(shared+share);
-        if(!members.has(id))members.set(id,{id,name:resolveMember(state,id).name,count:0,chekiCount:0,phoneCount:0,cost:0});
-        const member=members.get(id);
+        const member=ensureMember(id);
         member.count=safe(member.count+qty);
         if(phone)member.phoneCount=safe(member.phoneCount+qty);
         else member.chekiCount=safe(member.chekiCount+qty);
         member.cost=safe(member.cost+share);
       });
     }
-    return {records:rows.length,cost,shared,groupCheki,groupPhone,members:Array.from(members.values()).sort((a,b)=>b.count-a.count||b.cost-a.cost||a.id.localeCompare(b.id))};
+    return {records:rows.length,cost,shared,groupCheki,groupPhone,groupSpecialDrink,groupMerch,members:Array.from(members.values()).sort((a,b)=>b.count-a.count||b.cost-a.cost||a.id.localeCompare(b.id))};
   }
   function admission(event) {
     const cost=safe(cents(event.ticket_fee||0)+cents(event.drink_fee||0));
@@ -743,15 +839,25 @@
     options = options || {};
     const rows = [];
     state.records.forEach((event, eventIndex) => (event.interactions || []).forEach((item, itemIndex) => {
-      if (kind(item) === 'merch') return;
+      const prod = isProduct(item);
+      if (prod && (!options.includeExtras || options.photosOnly)) return;
       if (options.photosOnly && !isPhoto(item,state,event)) return;
-      if (options.member && !participantIds(item).includes(resolveMember(state,options.member).id)) return;
-      if (options.group && !(options.member ? identityGroups(item, state, event, options.member) : interactionGroups(item, state, event)).includes(options.group)) return;
-      const date = item.shot_at || event.date;
+      const mIds = prod ? linkedMemberIds(item, state) : participantIds(item);
+      if (options.member && !mIds.includes(resolveMember(state,options.member).id)) return;
+      const groups = prod ? itemGroups(item, state, event) : interactionGroups(item, state, event);
+      if (options.group) {
+        const matchedGroups = prod
+          ? (options.member && kind(item) === 'special_drink' && !names(item.affiliated_groups || item.affiliated_group).length
+              ? identityGroups(item, state, event, options.member)
+              : groups)
+          : (options.member ? identityGroups(item, state, event, options.member) : groups);
+        if (!matchedGroups.includes(options.group)) return;
+      }
+      const date = prod ? event.date : (item.shot_at || event.date);
       const periodDate = options.dateBasis === 'activity' ? event.date : date.slice(0, 10);
       if (options.start && periodDate < options.start || options.end && periodDate > options.end) return;
-      if (options.query && !search({ event, item,profiles:participantIds(item).map(id=>resolveMember(state,id)) }, options.query, options.pinyin)) return;
-      rows.push({ event, item, eventIndex, itemIndex, date, groups: interactionGroups(item, state, event) });
+      if (options.query && !search({ event, item, profiles: mIds.map(id=>resolveMember(state,id)) }, options.query, options.pinyin)) return;
+      rows.push({ event, item, eventIndex, itemIndex, date, groups });
     }));
     const direction = options.order === 'oldest' ? 1 : -1;
     return rows.sort((a, b) => direction * (a.date.localeCompare(b.date) || String(a.item.created_at || '').localeCompare(String(b.item.created_at || '')) || b.eventIndex - a.eventIndex || a.itemIndex - b.itemIndex));
@@ -764,10 +870,10 @@
     if (legacyHomework && /主题\s*(?:切|拍立得|cheki)/i.test(description)) return 'theme';
     return saved || (eventType === 'theme_homework' || item.type === 'theme_homework' ? 'homework' : eventType === 'online_cheki' ? 'online' : 'cheki');
   }
-  function count(item) { return quantity(kind(item) === 'merch' ? (item.quantity == null ? 1 : item.quantity) : (item.tickets == null ? (item.quantity == null ? 1 : item.quantity) : item.tickets)); }
+  function count(item) { return quantity(isProduct(item) ? (item.quantity == null ? 1 : item.quantity) : (item.tickets == null ? (item.quantity == null ? 1 : item.quantity) : item.tickets)); }
   function itemTotal(item) {
     if (item.total_cost != null) return cents(item.total_cost);
-    const price = kind(item) === 'merch' ? item.price : item.price_per_ticket;
+    const price = isProduct(item) ? item.price : item.price_per_ticket;
     return safe(cents(price == null ? 0 : price) * count(item));
   }
   function eventTotal(event) {
@@ -845,7 +951,7 @@
           if (item.participant_groups.some(role => !participants(item).includes(role.member))) fail('身份信息中的成员不在本条互动中');
         }
         const n = count(item);
-        if (kind(item) === 'merch') item.quantity = n;
+        if (isProduct(item)) item.quantity = n;
         else item.tickets = n;
         for (const key of ['price', 'price_per_ticket']) if (item[key] != null) item[key] = amount(cents(item[key]));
         item.total_cost = amount(itemTotal(item));
@@ -908,7 +1014,7 @@
     return validateState(data);
   }
   function stats(records) {
-    const out = { total: 0, ticket: 0, drink: 0, benefit: 0, phone: 0, merch: 0, eventCount: records.length, interactionCount: 0, ticketCount: 0, phoneCount: 0, merchCount: 0, merchRanking: [], eventTypes: {}, ranking: [], venues: [], cities: [], forms: {} };
+    const out = { total: 0, ticket: 0, drink: 0, benefit: 0, phone: 0, merch: 0, specialDrink: 0, eventCount: records.length, interactionCount: 0, ticketCount: 0, phoneCount: 0, merchCount: 0, specialDrinkCount: 0, merchRanking: [], eventTypes: {}, ranking: [], venues: [], cities: [], forms: {} };
     const types = new Map(), ranks = new Map(), merchandise = new Map(), venues = new Map(), cities = new Map(), forms = new Map();
     for (const event of records) {
       out.ticket = safe(out.ticket + cents(event.ticket_fee == null ? 0 : event.ticket_fee));
@@ -927,7 +1033,7 @@
       for (const item of event.interactions || []) {
         const k = kind(item), cost = itemTotal(item), n = count(item), phone = isPhone(item, event);
         out.interactionCount++;
-        out[k === 'merch' ? 'merch' : phone ? 'phone' : 'benefit'] = safe(out[k === 'merch' ? 'merch' : phone ? 'phone' : 'benefit'] + cost);
+        out[k === 'merch' ? 'merch' : k === 'special_drink' ? 'specialDrink' : phone ? 'phone' : 'benefit'] = safe(out[k === 'merch' ? 'merch' : k === 'special_drink' ? 'specialDrink' : phone ? 'phone' : 'benefit'] + cost);
         if (k === 'merch') {
           out.merchCount = safe(out.merchCount + n);
           const name = String(item.item_name || '未命名商品');
@@ -935,8 +1041,10 @@
           const product = merchandise.get(name);
           product.cost = safe(product.cost + cost);
           product.count = safe(product.count + n);
+        } else if (k === 'special_drink') {
+          out.specialDrinkCount = safe(out.specialDrinkCount + n);
         }
-        if (k !== 'merch') {
+        if (!isProduct(item)) {
           if (phone) out.phoneCount = safe(out.phoneCount + n);
           else {
             out.ticketCount = safe(out.ticketCount + n);
@@ -966,7 +1074,7 @@
     }
     for (const [key, value] of types) Object.defineProperty(out.eventTypes, key, { value, enumerable: true, writable: true, configurable: true });
     for (const [key, value] of forms) Object.defineProperty(out.forms, key, { value, enumerable: true, writable: true, configurable: true });
-    out.total = safe(out.ticket + out.drink + out.benefit + out.phone + out.merch);
+    out.total = safe(out.ticket + out.drink + out.benefit + out.phone + out.merch + out.specialDrink);
     out.ranking = Array.from(ranks.values()).sort((a, b) => b.count - a.count || b.cost - a.cost || b.last_date.localeCompare(a.last_date) || a.name.localeCompare(b.name, 'zh'));
     out.merchRanking = Array.from(merchandise.values()).sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name, 'zh'));
     out.cities = Array.from(cities.values()).filter(row=>isPhysicalLocation(row.name)).sort((a, b) => b.cost - a.cost || b.count - a.count || a.name.localeCompare(b.name, 'zh'));
@@ -982,7 +1090,7 @@
     }
     const orgsForGroup = gName => groupOrgs.get(gName) || [];
     const ensure = (map, id, name) => {
-      if (!map.has(id)) map.set(id, { id, name, cost: 0, count: 0, chekiCount: 0, phoneCount: 0, merchCount: 0, eventCount: 0 });
+      if (!map.has(id)) map.set(id, { id, name, cost: 0, count: 0, chekiCount: 0, phoneCount: 0, specialDrinkCount: 0, merchCount: 0, eventCount: 0 });
       return map.get(id);
     };
     const splitAdd = (map, keys, totalCents, getName, updater) => {
@@ -1007,9 +1115,7 @@
       for (const item of event.interactions || []) {
         const k = kind(item), total = itemTotal(item), qty = count(item), phone = isPhone(item, event);
         if (k === 'merch') {
-          const mIds = Array.isArray(item.merch_member_ids) && item.merch_member_ids.length
-            ? item.merch_member_ids
-            : names(item.merch_members).map(n => resolveMember(state, n).id);
+          const mIds = linkedMemberIds(item, state);
           splitAdd(membersMap, mIds, total, id => memberLabel(resolveMember(state, id), state), r => { r.merchCount += qty; r.count += qty; });
           const mGroups = names(item.affiliated_groups || item.affiliated_group);
           if (mGroups.length) {
@@ -1028,6 +1134,63 @@
                     r.merchCount += qty;
                     r.count += qty;
                     seenMerchOrgs.add(r.id);
+                  }
+                });
+              }
+            });
+          }
+          continue;
+        }
+        if (k === 'special_drink') {
+          const mIds = linkedMemberIds(item, state);
+          splitAdd(membersMap, mIds, total, id => memberLabel(resolveMember(state, id), state), r => { r.specialDrinkCount += qty; r.count += qty; });
+          const explicitGroups = names(item.affiliated_groups || item.affiliated_group);
+          if (explicitGroups.length) {
+            const nG = explicitGroups.length;
+            const seenDrinkOrgs = new Set();
+            explicitGroups.forEach((g, idx) => {
+              const shareG = Math.floor(total / nG) + (idx < total % nG ? 1 : 0);
+              const gRow = ensure(groupsMap, g, g);
+              gRow.cost = safe(gRow.cost + shareG);
+              gRow.specialDrinkCount += qty;
+              gRow.count += qty;
+              const gOrgs = orgsForGroup(g);
+              if (gOrgs.length) {
+                splitAdd(orgsMap, gOrgs, shareG, o => o, r => {
+                  if (!seenDrinkOrgs.has(r.id)) {
+                    r.specialDrinkCount += qty;
+                    r.count += qty;
+                    seenDrinkOrgs.add(r.id);
+                  }
+                });
+              }
+            });
+          } else if (mIds.length) {
+            const seenDrinkGroups = new Set();
+            const seenDrinkOrgs = new Set();
+            mIds.forEach((id, idx) => {
+              const share = Math.floor(total / mIds.length) + (idx < total % mIds.length ? 1 : 0);
+              const gList = identityGroups(item, state, event, id);
+              if (gList.length) {
+                const nG = gList.length;
+                gList.forEach((g, gIdx) => {
+                  const gShare = Math.floor(share / nG) + (gIdx < share % nG ? 1 : 0);
+                  const gRow = ensure(groupsMap, g, g);
+                  gRow.cost = safe(gRow.cost + gShare);
+                  if (!seenDrinkGroups.has(g)) {
+                    gRow.specialDrinkCount += qty;
+                    gRow.count += qty;
+                    seenDrinkGroups.add(g);
+                  }
+                  const gOrgs = orgsForGroup(g);
+                  if (gOrgs.length) {
+                    splitAdd(orgsMap, gOrgs, gShare, o => o, r => {
+                      if (!seenDrinkOrgs.has(r.id)) {
+                        r.specialDrinkCount += qty;
+                        r.count += qty;
+                        seenDrinkOrgs.add(r.id);
+                      }
+                    });
                   }
                 });
               }
@@ -1100,8 +1263,9 @@
       let values;
       if (['city', 'venue', 'event_name'].includes(field)) values = [[event[field], 1]];
       else {
-        const expected = { member: 'individual', group: 'group', group_name: 'group', item_name: 'merch' }[field];
-        values = (event.interactions || []).flatMap(item => field === 'member' ? participants(item).map(name => [name, count(item)]) : (expected === 'group' ? isGroupItem(item) : kind(item) === expected) ? [[item[field === 'group' ? 'group_name' : field], count(item)]] : []);
+        const expected = { member: 'individual', group: 'group', group_name: 'group', item_name: 'merch', special_drink_name: 'special_drink' }[field];
+        const lookupField = field === 'group' ? 'group_name' : field === 'special_drink_name' ? 'item_name' : field;
+        values = (event.interactions || []).flatMap(item => field === 'member' ? participants(item).map(name => [name, count(item)]) : (expected === 'group' ? isGroupItem(item) : kind(item) === expected) ? [[item[lookupField], count(item)]] : []);
       }
       for (const [name, n] of values) {
         if (typeof name !== 'string' || !name || ['-', '无', '未知', '未命名活动'].includes(name)) continue;
@@ -1119,17 +1283,18 @@
     }).slice(0, options.limit == null ? 8 : options.limit);
   }
   function prices(records, name, expectedKind, expectedForm, eventType, limit, attributes) {
-    const key = { individual: 'member', group: 'group_name', merch: 'item_name' }[expectedKind];
+    const key = { individual: 'member', group: 'group_name', merch: 'item_name', special_drink: 'item_name' }[expectedKind];
+    const prod = expectedKind === 'merch' || expectedKind === 'special_drink';
     const candidates = [];
     for (const event of records) {
       for (const item of event.interactions || []) {
-        const targetMatches=expectedKind==='multi'?(canonical(participants(item).slice().sort())===canonical(names(name).sort())||canonical(participantIds(item).slice().sort())===canonical(names(name).sort())):expectedKind==='individual'?(participantIds(item)[0]===name||item.member===name):item[key]===name;
-        if (kind(item) !== expectedKind || !targetMatches || expectedKind !== 'merch' && form(item, event.event_type || 'performance', event) !== expectedForm) continue;
+        const targetMatches=expectedKind==='multi'?(canonical(participants(item).slice().sort())===canonical(names(name).sort())||canonical(participantIds(item).slice().sort())===canonical(names(name).sort())):expectedKind==='individual'?(participantIds(item)[0]===name||item.member===name):(expectedKind==='special_drink'&&!name)||item[key]===name;
+        if (kind(item) !== expectedKind || !targetMatches || !prod && form(item, event.event_type || 'performance', event) !== expectedForm) continue;
         if(attributes){
           const format=form(item,event.event_type,event),signature=item.signature||(['signed','unsigned'].includes(format)?format:'');
           if(attributes.size&&item.photo_size!==attributes.size||attributes.signature&&signature!==attributes.signature||attributes.themed!=null&&Boolean(item.is_theme||format==='theme')!==attributes.themed)continue;
         }
-        let price = item[expectedKind === 'merch' ? 'price' : 'price_per_ticket'];
+        let price = item[prod ? 'price' : 'price_per_ticket'];
         try {
           let value;
           if (price == null) {
@@ -1263,5 +1428,5 @@
     for (const [key, value] of Object.entries(imported.assets)) if (!own(state.assets, key)) state.assets[key] = value;
     return { state: validateState(state), added, conflicts, skipped, membersAdded, memberConflicts };
   }
-  return { FORMAT, SCHEMA_VERSION, APP_VERSION, createEmptyState, budgetForMonth, entitySpendingSummary, admission, memberSummary, groupSummary, ticketSummary, calendarSummary, annualSummary, legacyMemberId, participantIds, resolveMember, memberLabel, memberGroups, renameMember, mergeMember, isPhysicalLocation, isGroupItem, isPhone, benefitTypes, benefitLabel, presetPrice, names, participants, itemName, memberCatalog, groupCatalog, organizerCatalog, organizerProfile, groupProfile, saveOrganizerProfile, saveGroupProfile, renameOrganizer, renameGroup, setOrganizerEvents, setOrganizerGroups, memberMetrics, eventOrganizers, identityGroups, preferredIdentity, interactionGroups, interactionRows, cents, amount, money, quantity, validDate, kind, form, count, itemTotal, eventTotal, stats, parseBackup, validateState, mergeStates, search, filterRecords, periodRange, frequent, prices, clone };
+  return { FORMAT, SCHEMA_VERSION, APP_VERSION, createEmptyState, budgetForMonth, entitySpendingSummary, admission, memberSummary, groupSummary, ticketSummary, calendarSummary, annualSummary, legacyMemberId, participantIds, linkedMemberIds, itemGroups, resolveMember, memberLabel, memberGroups, renameMember, mergeMember, isPhysicalLocation, isGroupItem, isPhone, benefitTypes, benefitLabel, presetPrice, names, participants, itemName, memberCatalog, groupCatalog, organizerCatalog, organizerProfile, groupProfile, saveOrganizerProfile, saveGroupProfile, renameOrganizer, renameGroup, setOrganizerEvents, setOrganizerGroups, memberMetrics, eventOrganizers, identityGroups, preferredIdentity, interactionGroups, interactionRows, cents, amount, money, quantity, validDate, kind, form, count, itemTotal, eventTotal, stats, parseBackup, validateState, mergeStates, search, filterRecords, periodRange, frequent, prices, clone };
 });

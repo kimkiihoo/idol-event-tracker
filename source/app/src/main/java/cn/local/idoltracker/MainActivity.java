@@ -24,6 +24,7 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
@@ -90,6 +91,9 @@ public final class MainActivity extends Activity {
         "^[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*data:video/", Pattern.CASE_INSENSITIVE);
     private final Object storageLock = new Object();
     private final ArrayList<String> pendingCallbacks = new ArrayList<>();
+    private FrameLayout rootLayout;
+    private View customVideoView;
+    private WebChromeClient.CustomViewCallback customVideoCallback;
     private WebView webView;
     private BackupArchive media;
     private boolean pageReady;
@@ -97,6 +101,17 @@ public final class MainActivity extends Activity {
     private AtomicFile stateFile;
     private AtomicFile previousFile;
     private AtomicFile exportFile;
+
+    private void hideCustomVideoView() {
+        if (customVideoView == null) return;
+        if (rootLayout != null) rootLayout.removeView(customVideoView);
+        customVideoView = null;
+        if (webView != null) webView.setVisibility(View.VISIBLE);
+        if (customVideoCallback != null) {
+            try { customVideoCallback.onCustomViewHidden(); } catch (Exception ignored) {}
+            customVideoCallback = null;
+        }
+    }
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -113,6 +128,7 @@ public final class MainActivity extends Activity {
         webView = new WebView(this);
         webView.setBackgroundColor(Color.rgb(253,246,248));
         FrameLayout root = new FrameLayout(this);
+        rootLayout = root;
         root.addView(webView, new FrameLayout.LayoutParams(-1,-1));
         // Android 15 enforces edge-to-edge. Keep system bars and keyboard outside the form.
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -138,6 +154,19 @@ public final class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override public Bitmap getDefaultVideoPoster() {
                 return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+            @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customVideoView != null) {
+                    if (callback != null) try { callback.onCustomViewHidden(); } catch (Exception ignored) {}
+                    return;
+                }
+                customVideoView = view;
+                customVideoCallback = callback;
+                webView.setVisibility(View.GONE);
+                rootLayout.addView(view, new FrameLayout.LayoutParams(-1, -1));
+            }
+            @Override public void onHideCustomView() {
+                hideCustomVideoView();
             }
             @Override public boolean onJsConfirm(WebView view, String url, String message, android.webkit.JsResult result) {
                 AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
@@ -191,9 +220,8 @@ public final class MainActivity extends Activity {
         String lower = path.toLowerCase(Locale.US);
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".webp")) return "image/webp";
-        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov")) return "video/mp4";
         if (lower.endsWith(".webm")) return "video/webm";
-        if (lower.endsWith(".mov")) return "video/quicktime";
         if (lower.endsWith(".mkv")) return "video/x-matroska";
         if (lower.endsWith(".3gp")) return "video/3gpp";
         return "image/jpeg";
@@ -206,28 +234,45 @@ public final class MainActivity extends Activity {
         return new WebResourceResponse("text/plain", "UTF-8", 416, "Range Not Satisfiable", headers, new ByteArrayInputStream(new byte[0]));
     }
 
-    private static final class BoundedInputStream extends InputStream {
-        private final InputStream wrapped;
-        private long remaining;
-        BoundedInputStream(InputStream wrapped, long limit) {
+    /**
+     * Exposes an un-seeked file stream starting at byte 0 so Chromium's AndroidStreamReaderURLLoader
+     * can query totalLength via available() and perform O(1) channel skip() without double-seeking.
+     */
+    private static final class RangeWindowInputStream extends InputStream {
+        private final FileInputStream wrapped;
+        private final long totalLength;
+        private final long limitFromZero;
+        private long pos = 0L;
+        RangeWindowInputStream(FileInputStream wrapped, long totalLength, long limitFromZero) {
             this.wrapped = wrapped;
-            this.remaining = Math.max(0L, limit);
+            this.totalLength = Math.max(0L, totalLength);
+            this.limitFromZero = Math.max(0L, Math.min(this.totalLength, limitFromZero));
         }
         @Override public int read() throws IOException {
-            if (remaining <= 0) return -1;
+            if (pos >= limitFromZero) return -1;
             int value = wrapped.read();
-            if (value >= 0) remaining--;
+            if (value >= 0) pos++;
             return value;
         }
         @Override public int read(byte[] buffer, int offset, int length) throws IOException {
-            if (remaining <= 0) return -1;
-            int capped = (int) Math.min(length, remaining);
+            if (length == 0) return 0;
+            if (pos >= limitFromZero) return -1;
+            int capped = (int) Math.min(length, limitFromZero - pos);
             int count = wrapped.read(buffer, offset, capped);
-            if (count > 0) remaining -= count;
+            if (count > 0) pos += count;
             return count;
         }
+        @Override public long skip(long n) throws IOException {
+            if (n <= 0) return 0L;
+            long remaining = limitFromZero - pos;
+            if (remaining <= 0) return 0L;
+            long target = Math.min(n, remaining);
+            wrapped.getChannel().position(pos + target);
+            pos += target;
+            return target;
+        }
         @Override public int available() throws IOException {
-            return (int) Math.min(Integer.MAX_VALUE, remaining);
+            return (int) Math.min(Integer.MAX_VALUE, pos == 0L ? totalLength : Math.max(0L, limitFromZero - pos));
         }
         @Override public void close() throws IOException {
             wrapped.close();
@@ -300,7 +345,7 @@ public final class MainActivity extends Activity {
                 if (!videoFile.isFile()) return denied();
                 File thumbFile = ensureVideoThumb(videoFile);
                 Map<String, String> headers = new HashMap<>();
-                headers.put("Cache-Control", "no-store");
+                headers.put("Cache-Control", "private, max-age=3600");
                 headers.put("X-Content-Type-Options", "nosniff");
                 headers.put("Content-Length", String.valueOf(thumbFile.length()));
                 return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new FileInputStream(thumbFile));
@@ -313,7 +358,7 @@ public final class MainActivity extends Activity {
                 String mime = mediaMime(path);
                 long totalLength = file.length();
                 Map<String, String> headers = new HashMap<>();
-                headers.put("Cache-Control", "no-store");
+                headers.put("Cache-Control", "private, max-age=3600");
                 headers.put("X-Content-Type-Options", "nosniff");
                 headers.put("Accept-Ranges", "bytes");
                 headers.put("Access-Control-Allow-Origin", ORIGIN);
@@ -322,6 +367,10 @@ public final class MainActivity extends Activity {
                 headers.put("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges");
                 if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
                     return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content", headers, new ByteArrayInputStream(new byte[0]));
+                }
+                if ("HEAD".equalsIgnoreCase(request.getMethod())) {
+                    headers.put("Content-Length", String.valueOf(totalLength));
+                    return new WebResourceResponse(mime, null, 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
                 }
                 String rangeHeader = null;
                 Map<String, String> reqHeaders = request.getRequestHeaders();
@@ -351,17 +400,10 @@ public final class MainActivity extends Activity {
                         return rangeNotSatisfiable(totalLength);
                     }
                     if (totalLength <= 0 || start < 0 || start >= totalLength || end < start) return rangeNotSatisfiable(totalLength);
-                    long chunkLen = end - start + 1;
                     FileInputStream fis = new FileInputStream(file);
-                    try {
-                        fis.getChannel().position(start);
-                    } catch (Exception seekErr) {
-                        fis.close();
-                        throw seekErr;
-                    }
                     headers.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLength);
-                    headers.put("Content-Length", String.valueOf(chunkLen));
-                    return new WebResourceResponse(mime, null, 206, "Partial Content", headers, new BoundedInputStream(fis, chunkLen));
+                    // Omit Content-Length on 206 so Chromium's AndroidStreamReaderURLLoader populates it without conflict.
+                    return new WebResourceResponse(mime, null, 206, "Partial Content", headers, new RangeWindowInputStream(fis, totalLength, end + 1));
                 }
                 headers.put("Content-Length", String.valueOf(totalLength));
                 return new WebResourceResponse(mime, null, 200, "OK", headers, new FileInputStream(file));
@@ -680,6 +722,11 @@ public final class MainActivity extends Activity {
                     LinearLayout root = new LinearLayout(MainActivity.this);
                     root.setOrientation(LinearLayout.VERTICAL);
                     root.setBackgroundColor(Color.BLACK);
+                    root.setOnApplyWindowInsetsListener((view, insets) -> {
+                        view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                            insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                        return insets.consumeSystemWindowInsets();
+                    });
                     LinearLayout bar = new LinearLayout(MainActivity.this);
                     bar.setOrientation(LinearLayout.HORIZONTAL);
                     bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -705,6 +752,7 @@ public final class MainActivity extends Activity {
                     MediaController controller = new MediaController(MainActivity.this);
                     controller.setAnchorView(stage);
                     videoView.setMediaController(controller);
+                    stage.setOnClickListener(v -> controller.show(3000));
                     videoView.setVideoPath(targetFile.getAbsolutePath());
                     videoView.setOnPreparedListener(mp -> {
                         mp.setLooping(false);
@@ -725,6 +773,8 @@ public final class MainActivity extends Activity {
                         if (cleanupTemp != null && cleanupTemp.exists()) cleanupTemp.delete();
                     });
                     dialog.show();
+                    Window win = dialog.getWindow();
+                    if (win != null) win.setLayout(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
                 } catch (Exception error) {
                     notice("无法播放视频：" + error.getMessage(), false);
                 }
@@ -1161,6 +1211,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (customVideoView != null) { hideCustomVideoView(); return; }
         if (!pageReady) { super.onBackPressed(); return; }
         webView.evaluateJavascript("typeof window.onNativeBack==='function' ? !!window.onNativeBack() : false", value -> {
             if (!"true".equals(value)) new AlertDialog.Builder(this).setMessage("退出偶像活动手账？已保存的数据会保留。")
@@ -1169,6 +1220,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        hideCustomVideoView();
         if (webView != null) {
             webView.removeJavascriptInterface("AndroidBridge");
             webView.destroy();

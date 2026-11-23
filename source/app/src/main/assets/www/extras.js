@@ -277,10 +277,11 @@
       ctx.notify('设置已保存');
     });
   }
-  function calendar(ctx) {
-    let month = ctx.anchor.slice(0, 7),
-      selected = '';
-    function paint() {
+  function calendar(ctx, restoredState) {
+    const init = restoredState || {};
+    let month = init.month || ctx.anchor.slice(0, 7),
+      selected = init.selected || '';
+    function paint(keepScroll) {
       const summaries = ctx.C.calendarSummary(ctx.state, month),
         byDate = new Map(summaries.map((day) => [day.date, day])),
         first = new Date(month + '-01T12:00:00'),
@@ -354,7 +355,12 @@
             : '<p class="subtle">点选日期查看当天摘要与关联活动。</p>') +
           '</div>',
         false,
-        { key: 'calendar:' + month, restore: () => paint() },
+        {
+          key: 'calendar',
+          snapshot: () => ({ month, selected }),
+          preserveScroll: !!keepScroll,
+          restore: (saved) => calendar(ctx.fresh ? ctx.fresh() : ctx, saved),
+        },
       );
       ctx.on('#calendar-month', 'change', () => {
         const value = ctx.read('calendar-month');
@@ -366,7 +372,7 @@
       });
       ctx.allOn('[data-calendar-date]', 'click', (button) => {
         selected = button.dataset.calendarDate;
-        paint();
+        paint(true);
       });
       ctx.allOn('[data-calendar-event]', 'click', (button) =>
         ctx.onEvent(button.dataset.calendarEvent),
@@ -374,8 +380,9 @@
     }
     paint();
   }
-  function annual(ctx) {
-    let year = ctx.anchor.slice(0, 4);
+  function annual(ctx, restoredState) {
+    const init = restoredState || {};
+    let year = init.year || ctx.anchor.slice(0, 4);
     function paint() {
       const review = ctx.C.annualSummary(ctx.state, year),
         stats = review.stats;
@@ -446,7 +453,11 @@
             .join('') +
           '</details><p class="subtle">消费与足迹按活动日期，成员按拍摄日期。首次互动依据现有全部历史记录计算。</p>',
         false,
-        { key: 'annual:' + year, restore: () => paint() },
+        {
+          key: 'annual',
+          snapshot: () => ({ year }),
+          restore: (saved) => annual(ctx.fresh ? ctx.fresh() : ctx, saved),
+        },
       );
       ctx.on('#review-year', 'change', () => {
         year = ctx.read('review-year');

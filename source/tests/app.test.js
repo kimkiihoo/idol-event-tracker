@@ -14,7 +14,7 @@ class MiniNode {
   constructor(doc, tag, attrs = {}, parent = null) {
     this.doc = doc; this.tagName = tag.toUpperCase(); this.attrs = attrs;
     this.parent = parent; this.value = attrs.value || ''; this.style = {};
-    this.listeners = {}; this._html = ''; this._text = ''; this.dataset = {};
+    this.listeners = {}; this._html = ''; this._text = ''; this.dataset = {}; this.open = Object.hasOwn(attrs, 'open');
     this.classes = new Set((attrs.class || '').split(/\s+/).filter(Boolean));
     this.classList = { contains: name => this.classes.has(name), add: name => this.classes.add(name), remove: name => this.classes.delete(name), toggle: (name, force) => { const active = force == null ? !this.classes.has(name) : force; active ? this.classes.add(name) : this.classes.delete(name); return active; } };
     for (const [key, value] of Object.entries(attrs)) if (key.startsWith('data-')) this.dataset[key.slice(5).replace(/-([a-z])/g, (_, x) => x.toUpperCase())] = value;
@@ -31,7 +31,7 @@ class MiniNode {
   get innerText() { return this.textContent; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   closest(selector) { for (let n = this; n; n = n.parent) if (this.doc.matches(n, selector)) return n; return null; }
-  dispatch(type) { for (const fn of this.listeners[type] || []) fn({ target: this, preventDefault() {} }); if (type === 'click') { for (let p = this; p; p = p.parent) if (typeof p.onclick === 'function') p.onclick({ target: this, preventDefault() {} }); } }
+  dispatch(type) { for (const fn of this.listeners[type] || []) fn({ target: this, preventDefault() {}, stopPropagation() {} }); if (type === 'click') { for (let p = this; p; p = p.parent) if (typeof p.onclick === 'function') p.onclick({ target: this, preventDefault() {}, stopPropagation() {} }); } }
   click() { this.dispatch('click'); }
   focus() { this.doc.activeElement = this; this.dispatch('focus'); }
   scrollIntoView() {}
@@ -70,7 +70,7 @@ class MiniDocument {
       if (match[1].startsWith('/')) continue;
       const attrs = {};
       for (const a of match[2].matchAll(/([\w-]+)(?:="([^"]*)"|='([^']*)')?/g)) attrs[a[1]] = decode(a[2] ?? a[3] ?? '');
-      if (!attrs.id && !Object.keys(attrs).some(k => k.startsWith('data-'))) continue;
+      if (match[1].toLowerCase() !== 'details' && !attrs.id && !Object.keys(attrs).some(k => k.startsWith('data-'))) continue;
       const node = new MiniNode(this, match[1], attrs, scope);
       if (match[1].toLowerCase() === 'section' && attrs.id === 'idol-stats') scope = node;
       const rest = html.slice(match.index + match[0].length);
@@ -100,7 +100,7 @@ function launch(input, options = {}) {
     readPreviousState: () => options.previous || '', importBackup() {}
   };
   let sequence=0;
-  const sandbox = { document, AndroidBridge: bridge, console, confirm: () => true, setTimeout: () => 1, clearTimeout() {}, scrollTo() {}, crypto: { randomUUID: () => '01234567-89ab-cdef-0123-'+String(++sequence).padStart(12,'0') } };
+  const sandbox = { document, AndroidBridge: bridge, console, confirm: () => true, setTimeout: () => 1, clearTimeout() {}, scrollY: 0, scrollTo(x, y) { sandbox.scrollY = Number(y) || 0; }, crypto: { randomUUID: () => '01234567-89ab-cdef-0123-'+String(++sequence).padStart(12,'0') } };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(base, 'core.js'), 'utf8'), sandbox);
@@ -608,7 +608,7 @@ test('v1.2.3 UI updates: avatars, synced phone picker, settings rename, organize
  const backupHtml=app.get('#main').innerHTML;
  assert.match(backupHtml,/<h1>设置<\/h1>/);
  assert.doesNotMatch(backupHtml,/备份与设置|KEEP YOUR MEMORIES SAFE|完整备份包含活动|使用说明|消费按活动日期/);
- assert.match(backupHtml,/1\.3\.3.*Android 8\.0/);
+ assert.match(backupHtml,/1\.3\.6.*Android 8\.0/);
  assert.doesNotMatch(backupHtml,/导出桌面兼容记录|电脑记录|每月预算/);
  app.click('#backup-organizers');
  app.click('#organizer-create');
@@ -872,9 +872,9 @@ test('v1.3.0 UI updates: search box placement, overview per-member/group/organiz
  app.click('[data-id="主社"]');
  assert.match(app.get('#modal-title').textContent,/主社/);
  app.click('#modal-close');
- // 3. Phone photo allows video pickMedia(allowVideo=true), switching away blocks video, album categories keep 全部/演出合影/拍立得合影/手机合影
+ // 3. Phone photo allows video pickMedia(allowVideo=true), switching away blocks video, album categories keep 全部/演出/拍立得/手机合影/其它
  app.click('#nav [data-tab=photos]');
- assert.deepEqual(app.document.querySelectorAll('[data-album-category]').map(b=>b.dataset.albumCategory),['all','event','cheki','phone']);
+ assert.deepEqual(app.document.querySelectorAll('[data-album-category]').map(b=>b.dataset.albumCategory),['all','event','cheki','phone','other']);
  app.click('#add-phone-photo');
  app.click('#item-photos-add');
  assert.equal(app.photoAllowVideos.at(-1),true);
@@ -1081,5 +1081,364 @@ test('v1.3.3 UI updates: clickable performing groups & member avatars in event d
  assert.match(app.get('#modal-title').textContent,/成员甲 · 互动记录/);
  assert.equal(app.sandbox.onNativeBack(),true);
  assert.equal(app.get('#modal-title').textContent,'星光祭');
+ app.click('#modal-close');
+});
+
+test('v1.3.4 UI updates: editor video preview poster, video pause on lightbox/native play, and decoder release on close',()=>{
+ const vHash='d'.repeat(64);
+ const input=fixture([
+  {...event('ev-v134',[
+   {id:'i-v',type:'phone',cheki_type:'individual',member:'成员甲',tickets:1,price_per_ticket:0,total_cost:0,attachments:[{id:'vid-1',data:'https://idol.local/photos/'+vHash+'.mov',media_type:'video',caption:'MOV预览'}]}
+  ]),date:'2026-11-21',event_name:'视频演出'}
+ ]);
+ const app=launch(input);
+ // 1. Editor video preview includes videoPosterUrl & id="item-photos-preview-video"
+ app.click('#nav [data-tab=photos]');
+ app.click('#add-phone-photo');
+ app.click('#item-photos-add');
+ app.sandbox.onNativePhotos(app.photoRequests.at(-1),['https://idol.local/photos/'+vHash+'.mp4']);
+ app.click('[data-photo-view="item-photos-0"]');
+ const edHtml=app.get('#item-photos-preview').innerHTML;
+ assert.match(edHtml,/<video id="item-photos-preview-video"[^>]+poster="https:\/\/idol\.local\/thumbs\/d{64}\.mp4\.jpg"/);
+ app.click('#modal-close');
+ // 2. Album video detail: spy pause/release across fullscreen lightbox, native playback, and modal close
+ app.click('[data-album-photo="0"]');
+ const modalVideo=app.get('#album-preview-video');
+ let mPaused=0,mRemoved=0,mLoaded=0;
+ modalVideo.pause=()=>{mPaused++;};
+ modalVideo.removeAttribute=name=>{if(name==='src')mRemoved++;};
+ modalVideo.load=()=>{mLoaded++;};
+ app.click('#album-native-play');
+ assert.equal(mPaused,1);
+ assert.equal(app.playedVideos.at(-1).src,'https://idol.local/photos/'+vHash+'.mov');
+ app.click('#album-fullscreen');
+ assert.equal(mPaused,2);
+ const lbVideo=app.get('#lightbox-video');
+ assert.match(app.get('#photo-lightbox').innerHTML,/preload="auto"/);
+ let lbPaused=0,lbRemoved=0,lbLoaded=0;
+ lbVideo.pause=()=>{lbPaused++;};
+ lbVideo.removeAttribute=name=>{if(name==='src')lbRemoved++;};
+ lbVideo.load=()=>{lbLoaded++;};
+ app.click('#lightbox-native-play');
+ assert.equal(lbPaused,1);
+ assert.equal(mPaused,3);
+ app.click('#lightbox-close');
+ assert.equal(lbPaused,2);
+ assert.equal(lbRemoved,1);
+ assert.equal(lbLoaded,1);
+ app.click('#modal-close');
+ assert.equal(mPaused,4);
+ assert.equal(mRemoved,1);
+ assert.equal(mLoaded,1);
+ // 3. IdolPhotos pauseVideos & releaseVideos handle empty/non-video containers safely
+ app.sandbox.IdolPhotos.pauseVideos(null);
+ app.sandbox.IdolPhotos.releaseVideos(app.document.body);
+});
+
+test('v1.3.5 UI updates: photos other category for merch/special_drink, special_drink entry via 补记, member/group records with merch/drink & clickable media jump badges',()=>{
+ const now=new Date(),month=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+ const pImg='data:image/png;base64,AAAA';
+ const vHash='e'.repeat(64);
+ const vSrc='https://idol.local/photos/'+vHash+'.mp4';
+ const input=fixture([
+  {...event('ev-135',[
+   {id:'i-c',type:'cheki',cheki_type:'individual',member:'甲',tickets:2,price_per_ticket:80,total_cost:160,attachments:[{id:'att-c',data:pImg,caption:'拍立得图'}]},
+   {id:'i-m',type:'merch',item_name:'巡演毛巾',quantity:1,price:100,total_cost:100,merch_members:['甲'],affiliated_groups:['星光团'],attachments:[{id:'att-m',data:pImg,caption:'周边实物'}]}
+  ]),date:month+'-18',event_name:'秋日公演',organizers:['星光社'],performing_groups:['星光团'],attachments:[{id:'att-ev',data:pImg,caption:'演出开场'}]}
+ ]);
+ input.members=[{name:'甲',groups:['星光团']}];
+ input.config.group_profiles=[{name:'星光团',organizers:['星光社']}];
+ const app=launch(input,{realStats:true});
+ // 1. Photos tab has 全部 / 演出 / 拍立得 / 手机合影 / 其它; merch photo appears in 全部 and 其它
+ app.click('#nav [data-tab=photos]');
+ assert.deepEqual(app.document.querySelectorAll('[data-album-category]').map(b=>b.dataset.albumCategory),['all','event','cheki','phone','other']);
+ assert.match(app.get('#main').innerHTML,/全部[\s\S]*演出[\s\S]*拍立得[\s\S]*手机合影[\s\S]*其它/);
+ assert.equal(app.document.querySelectorAll('[data-album-photo]').length,3);
+ app.click('[data-album-category=other]');
+ assert.equal(app.document.querySelectorAll('[data-album-photo]').length,1);
+ assert.match(app.get('#album-results').innerHTML,/巡演毛巾/);
+ app.click('[data-album-photo="0"]');
+ const merchMediaHtml=app.get('#modal-body').innerHTML;
+ assert.match(merchMediaHtml,/周边 · 巡演毛巾/);
+ assert.match(merchMediaHtml,/data-album-member/);
+ assert.match(merchMediaHtml,/data-album-group="星光团"/);
+ app.click('#modal-close');
+ // 2. Add 特调 via 补记 inside the event: must bind member or group
+ app.click('#nav [data-tab=records]');
+ app.click('[data-event=ev-135]');
+ app.click('#add-item');
+ app.get('#i-kind').value='special_drink';app.get('#i-kind').dispatch('change');
+ app.get('#i-name').value='草莓特调';
+ app.get('#i-price').value='68';app.get('#i-price').dispatch('input');
+ app.click('#save-item');
+ assert.match(app.get('#form-error').textContent,/至少绑定一位成员或一个团体/);
+ assert.equal(app.writes.length,0);
+ // Now bind member 甲 and attach a video + photo, save successfully
+ app.get('#merch-members').value='甲';
+ app.click('#item-photos-add');
+ assert.equal(app.photoAllowVideos.at(-1),true);
+ app.sandbox.onNativePhotos(app.photoRequests.at(-1),[pImg,vSrc]);
+ app.click('#save-item');
+ assert.equal(app.writes.length,1);
+ const savedDrink=app.writes.at(-1).records[0].interactions[2];
+ assert.equal(savedDrink.type,'special_drink');
+ assert.equal(savedDrink.item_name,'草莓特调');
+ assert.equal(savedDrink.total_cost,68);
+ assert.deepEqual(savedDrink.merch_members,['甲']);
+ assert.match(app.get('#modal-body').innerHTML,/特调.*草莓特调.*1 杯/);
+ app.click('#modal-close');
+ // Verify special_drink media appears in Photos -> 其它 & Home/Stats include 特调
+ app.click('#nav [data-tab=photos]');
+ app.click('[data-album-category=other]');
+ assert.equal(app.document.querySelectorAll('[data-album-photo]').length,3);
+ app.click('#nav [data-tab=home]');
+ assert.match(app.get('#main').innerHTML,/<span>特调<\/span><span>¥68\.00/);
+ app.click('[data-overview-detail=special_drink]');
+ assert.match(app.get('#modal-body').innerHTML,/草莓特调/);
+ assert.ok(app.document.querySelector('[data-row-media-event]'),'overview detail shows clickable media jump badge');
+ app.click('#modal-close');
+ // 3. Member detail shows cheki, special_drink, and merch records + clickable photo/video badge jump & back-stack restore
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-member-profile="甲"]');
+ const mModal=app.get('#modal-body').innerHTML;
+ assert.match(mModal,/<span>累计特典<\/span><span>2 张<\/span>/);
+ assert.match(mModal,/<span>特调<\/span><span>1 杯<\/span>/);
+ assert.match(mModal,/<span>周边<\/span><span>1 件<\/span>/);
+ assert.match(mModal,/巡演毛巾/);
+ assert.match(mModal,/草莓特调/);
+ assert.equal(app.document.querySelectorAll('[data-row-media-event]').length,3);
+ // Filter member history to 特调 only
+ app.get('#history-kind').value='special_drink';app.get('#history-kind').dispatch('change');
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,1);
+ // Click the mixed media badge beside 草莓特调 -> jumps directly to media detail with switcher & back stack returns to member detail
+ app.click('[data-row-media-event]');
+ assert.match(app.get('#modal-body').innerHTML,/特调 · 草莓特调/);
+ assert.equal(app.document.querySelectorAll('[data-media-switch]').length,2);
+ app.click('[data-media-switch="1"]');
+ assert.match(app.get('#modal-body').innerHTML,/<video id="album-preview-video"/);
+ app.click('#modal-back');
+ assert.match(app.get('#modal-title').textContent,/甲 · 互动记录/);
+ app.click('#modal-close');
+ // Group detail also shows special_drink and merch breakdown and media jump badge
+ app.click('[data-stats-section=groups]');
+ app.click('[data-group-profile="星光团"]');
+ const gModal=app.get('#modal-body').innerHTML;
+ assert.match(gModal,/拍立得 2 张 · 特调 1 杯 · 周边 1 件/);
+ assert.match(gModal,/草莓特调/);
+ assert.match(gModal,/巡演毛巾/);
+ app.click('#modal-close');
+});
+
+test('v1.3.6 UI updates: aligned top-right prices on badged cards and scroll/state restoration on back navigation',()=>{
+ const pImg='data:image/png;base64,AAAA';
+ const interactions=[];
+ const events=[];
+ for(let i=0;i<36;i++){
+  const day=String(28-(i%28)).padStart(2,'0');
+  const month=i<28?'2026-10':'2026-09';
+  const item=i%2===0
+   ?{id:'it-'+i,type:'cheki',cheki_type:'individual',member:'甲',tickets:1,price_per_ticket:70,total_cost:70,attachments:[{id:'p-'+i,data:pImg,caption:'图'+i}]}
+   :{id:'it-'+i,type:'cheki',cheki_type:'individual',member:'甲',tickets:1,price_per_ticket:80,total_cost:80};
+  events.push({...event('ev-'+i,[item]),date:month+'-'+day,event_name:'演出-'+i,organizers:['星光社'],performing_groups:['星光团'],attachments:i%3===0?[{id:'evp-'+i,data:pImg,caption:'现场'+i}]:[]});
+ }
+ const input=fixture(events);
+ input.members=[{name:'甲',groups:['星光团']}];
+ input.config.group_profiles=[{name:'星光团',organizers:['星光社']}];
+ const app=launch(input,{realStats:true});
+ const sheet=app.get('.sheet');
+
+ // 1. Top .row sits directly inside .interaction-card-shell BEFORE .interaction-card-lower on both badged and unbadged cards
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-member-profile="甲"]');
+ const memberHtml=app.get('#modal-body').innerHTML;
+ assert.doesNotMatch(memberHtml,/interaction-card-main/);
+ assert.match(memberHtml,/<div class="interaction-card interaction-card-shell" data-interaction-event="ev-0" role="button" tabindex="0"><div class="row"><small>2026-10-28<\/small><strong>¥70\.00<\/strong><\/div><div class="interaction-card-lower"><div class="interaction-card-body">[\s\S]*?<\/div><button type="button" class="media-jump-btn/);
+ assert.match(memberHtml,/<div class="interaction-card interaction-card-shell" data-interaction-event="ev-1" role="button" tabindex="0"><div class="row"><small>2026-10-27<\/small><strong>¥80\.00<\/strong><\/div><div class="interaction-card-lower"><div class="interaction-card-body">[\s\S]*?<\/div><\/div><\/div>/);
+
+ // Clicking media badge (even with simulated bubbling up to card shell) opens media detail instead of event detail
+ const card0=app.get('[data-interaction-event="ev-0"]');
+ const badge0=app.get('[data-row-media-event="ev-0"]');
+ assert.ok(card0.listeners.click.length>0);
+ card0.listeners.click[0]({target:badge0,preventDefault(){},stopPropagation(){}});
+ assert.match(app.get('#modal-title').textContent,/甲 · 互动记录/,'card click handler ignores bubbled clicks inside media badge');
+ badge0.click();
+ assert.match(app.get('#modal-title').textContent,/照片详情/);
+ app.click('#modal-back');
+ assert.match(app.get('#modal-title').textContent,/甲 · 互动记录/);
+
+ // Also verify Overview Detail & Organizer Detail use aligned .interaction-card-lower markup
+ app.click('#modal-close');
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-stats-section=overview]');
+ app.click('[data-period=all]');
+ app.click('[data-detail=benefits]');
+ const ovHtml=app.get('#modal-body').innerHTML;
+ assert.match(ovHtml,/<div class="interaction-card interaction-card-shell" data-detail-event="ev-0" role="button" tabindex="0"><div class="row">[\s\S]*?<strong class="nowrap">¥70\.00<\/strong><\/div><div class="interaction-card-lower"><div class="interaction-card-body">/);
+ assert.doesNotMatch(ovHtml,/interaction-card-main/);
+ app.click('[data-detail-event="ev-0"]');
+ app.click('[data-event-organizer="0"]');
+ const orgHtml=app.get('#modal-body').innerHTML;
+ assert.match(orgHtml,/<div class="interaction-card interaction-card-shell" data-organizer-event="ev-0" role="button" tabindex="0"><div class="row">[\s\S]*?<\/div><div class="interaction-card-lower"><div class="interaction-card-body">/);
+ app.click('#modal-close');
+
+ // 2. Pagination preserves sheet.scrollTop; deep navigation & Back preserve scrollTop, pagination, filters, and open <details>
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-stats-section=members]');
+ app.sandbox.scrollY=480;
+ app.click('[data-member-profile="甲"]');
+ assert.equal(sheet.scrollTop,0);
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,30);
+ const memberDetails=app.document.querySelectorAll('#modal-body details');
+ assert.ok(memberDetails.length>=1);
+ memberDetails[0].open=true;
+ sheet.scrollTop=320;
+ app.click('#more-history');
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,36);
+ assert.equal(sheet.scrollTop,320,'loading more items preserves sheet scrollTop');
+ assert.equal(app.document.querySelectorAll('#modal-body details')[0].open,true,'loading more items keeps expanded details open');
+
+ app.get('#history-order').value='oldest';
+ app.get('#history-order').dispatch('change');
+ assert.equal(sheet.scrollTop,320,'changing history order preserves sheet scrollTop');
+ sheet.scrollTop=640;
+
+ // Navigate Member(640) -> Event -> scroll(220) -> Group -> Back -> Event(220) -> Photo -> #photo-back -> Event(220) -> Back -> Member(640)
+ app.click('[data-interaction-event="ev-35"]');
+ assert.equal(sheet.scrollTop,0,'navigating forward starts new modal at top');
+ sheet.scrollTop=220;
+ app.click('[data-event-group="0"]');
+ assert.equal(sheet.scrollTop,0);
+ app.click('#modal-back');
+ assert.equal(app.get('#modal-title').textContent,'演出-35');
+ assert.equal(sheet.scrollTop,220,'Back from group restores event scrollTop');
+
+ // Edit an item inside Event and click #back-event -> returns to Event at 220 without duplicate stack frame
+ app.click('#add-item');
+ assert.equal(sheet.scrollTop,0);
+ app.click('#back-event');
+ assert.equal(sheet.scrollTop,220,'#back-event restores event scrollTop');
+
+ // Step back from ev-35 -> restores Member at 640, then open ev-0 -> test #photo-back restores Event scrollTop
+ assert.equal(app.sandbox.onNativeBack(),true);
+ assert.match(app.get('#modal-title').textContent,/甲 · 互动记录/);
+ assert.equal(sheet.scrollTop,640,'Back from ev-35 restores Member scrollTop');
+ app.click('[data-interaction-event="ev-0"]');
+ sheet.scrollTop=215;
+ app.click('[data-photo-view="event-photo-0"]');
+ app.click('#photo-back');
+ assert.equal(app.get('#modal-title').textContent,'演出-0');
+ assert.equal(sheet.scrollTop,215,'#photo-back restores Event scrollTop');
+
+ // Edit & Save item in Event -> Back should pop directly to Member(640), NOT Event twice!
+ app.click('#add-item');
+ app.get('#i-name').value='乙';app.get('#i-name').dispatch('input');
+ app.get('#i-price').value='50';app.get('#i-price').dispatch('input');
+ app.click('#save-item');
+ assert.equal(app.get('#modal-title').textContent,'演出-0');
+ assert.equal(app.sandbox.onNativeBack(),true);
+ assert.match(app.get('#modal-title').textContent,/甲 · 互动记录/);
+ assert.equal(sheet.scrollTop,640,'Back after item edit restores Member scrollTop');
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,36,'Back restores expanded pagination limit');
+ assert.equal(app.get('#history-order').value,'oldest','Back restores selected history order');
+ assert.equal(app.document.querySelectorAll('#modal-body details')[0].open,true,'Back restores expanded <details> state');
+
+ // From scrolled Member(640), click media badge -> Back restores 640 too
+ app.click('[data-row-media-event="ev-0"]');
+ assert.match(app.get('#modal-title').textContent,/照片详情/);
+ assert.equal(app.sandbox.onNativeBack(),true);
+ assert.equal(sheet.scrollTop,640,'Back from media jump badge restores Member scrollTop');
+
+ // Closing modal restores main page scrollY
+ app.click('#modal-close');
+ assert.equal(app.sandbox.scrollY,480,'closing modal restores main window scrollY');
+});
+
+test('v1.3.6 scroll & state restoration across group, overview detail, calendar, annual, and entity managers',()=>{
+ const pImg='data:image/png;base64,AAAA';
+ const now=new Date(),ym=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+ const events=[];
+ const members=[];
+ for(let i=0;i<35;i++){
+  const mName='测试偶像'+String(i).padStart(2,'0');
+  members.push({name:mName,groups:['星光团']});
+  events.push({
+   ...event('g-ev-'+i,[{id:'git-'+i,type:'cheki',cheki_type:'individual',member:mName,tickets:1,price_per_ticket:70,total_cost:70,attachments:i%2===0?[{id:'gp-'+i,data:pImg,caption:'切'+i}]:[]}]),
+   date:ym+'-'+String((i%25)+1).padStart(2,'0'),
+   event_name:'星光公演-'+i,
+   organizers:['主办'+i],
+   performing_groups:['星光团'],
+   attachments:i%2===0?[{id:'gep-'+i,data:pImg,caption:'场'+i}]:[]
+  });
+ }
+ const input=fixture(events);
+ input.members=members;
+ input.config.group_profiles=[{name:'星光团',organizers:['主办0']}];
+ const app=launch(input,{realStats:true});
+ const sheet=app.get('.sheet');
+
+ // 1. Overview detail pagination + scrollTop preserved across event drill-down and Back
+ app.click('[data-overview-detail=benefits]');
+ assert.equal(app.document.querySelectorAll('[data-detail-event]').length,30);
+ sheet.scrollTop=380;
+ app.click('#more-overview-detail');
+ assert.equal(app.document.querySelectorAll('[data-detail-event]').length,35);
+ assert.equal(sheet.scrollTop,380);
+ sheet.scrollTop=710;
+ app.click('[data-detail-event="g-ev-34"]');
+ assert.equal(sheet.scrollTop,0);
+ app.click('#modal-back');
+ assert.equal(sheet.scrollTop,710);
+ assert.equal(app.document.querySelectorAll('[data-detail-event]').length,35);
+ app.click('#modal-close');
+
+ // 2. Group detail filter/pagination + scrollTop preserved across lineup / member jumps
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-stats-section=groups]');
+ app.click('[data-group-profile="星光团"]');
+ assert.match(app.get('#modal-body').innerHTML,/interaction-card-lower compact/);
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,35+30);
+ sheet.scrollTop=290;
+ app.click('#more-history');
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,70);
+ assert.equal(sheet.scrollTop,290);
+ sheet.scrollTop=540;
+ app.click('[data-dist-member]');
+ assert.match(app.get('#modal-title').textContent,/互动记录/);
+ app.click('#modal-back');
+ assert.match(app.get('#modal-title').textContent,/星光团 · 团体/);
+ assert.equal(sheet.scrollTop,540);
+ assert.equal(app.document.querySelectorAll('[data-interaction-event]').length,70);
+ app.click('#modal-close');
+
+ // 3. Settings -> manageOrganizers query/limit/scrollTop restored via #organizer-back-list & #organizer-edit-back
+ app.click('#nav [data-tab=backup]');
+ app.click('#backup-organizers');
+ app.get('#organizer-query').value='主办0';
+ app.get('#organizer-query').dispatch('input');
+ sheet.scrollTop=180;
+ app.click('[data-manage-organizer="0"]');
+ assert.match(app.get('#modal-title').textContent,/主办0 · 事务所详情/);
+ sheet.scrollTop=145;
+ app.click('#edit-organizer-profile');
+ app.click('#organizer-edit-back');
+ assert.match(app.get('#modal-title').textContent,/主办0 · 事务所详情/);
+ assert.equal(sheet.scrollTop,145);
+ app.click('#organizer-back-list');
+ assert.equal(app.get('#modal-title').textContent,'事务所管理');
+ assert.equal(app.get('#organizer-query').value,'主办0');
+ assert.equal(sheet.scrollTop,180);
+ app.click('#modal-close');
+
+ // 4. Calendar selected day + scrollTop restored via Back from event
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-stats-section=overview]');
+ app.click('[data-stats-action=calendar]');
+ sheet.scrollTop=240;
+ app.click('[data-calendar-date="'+ym+'-01"]');
+ assert.equal(sheet.scrollTop,240);
+ app.click('[data-calendar-event]');
+ app.click('#modal-back');
+ assert.equal(app.get('#modal-title').textContent,'偶活日历');
+ assert.equal(sheet.scrollTop,240);
  app.click('#modal-close');
 });

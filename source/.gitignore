@@ -1,6 +1,5 @@
 build/
 private-signing/
 private-test-artifacts/
+release/
 __pycache__/
-*.apk
-*.p12

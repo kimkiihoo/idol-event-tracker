@@ -19,10 +19,91 @@
     }
     return '';
   }
+  function pauseVideos(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    const list = container.querySelectorAll('video');
+    if (!list || !list.length) return;
+    Array.from(list).forEach((v) => {
+      if (v && typeof v.pause === 'function') {
+        try { v.pause(); } catch (_) {}
+      }
+    });
+  }
+  function releaseVideos(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    const list = container.querySelectorAll('video');
+    if (!list || !list.length) return;
+    Array.from(list).forEach((v) => {
+      if (!v) return;
+      if (typeof v.pause === 'function') { try { v.pause(); } catch (_) {} }
+      if (typeof v.removeAttribute === 'function') { try { v.removeAttribute('src'); } catch (_) {} }
+      if (typeof v.load === 'function') { try { v.load(); } catch (_) {} }
+    });
+  }
+  function launchNativeVideo(src, title) {
+    pauseVideos(typeof document !== 'undefined' ? document : null);
+    if (root.AndroidBridge && typeof root.AndroidBridge.playVideo === 'function') {
+      root.AndroidBridge.playVideo(src, title || '');
+    }
+  }
   function bindNativeVideoFallback(selector, src, title) {
     const el = document.querySelector(selector);
     if (!el || typeof el.addEventListener !== 'function') return;
+    let timer = null;
+    let hintEl = null;
+    let waitStartTime = 0;
+    const clearWatch = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+    };
+    const showHint = (message) => {
+      if (hintEl || !el.parentNode || typeof document.createElement !== 'function') return;
+      const hasNative = !!(root.AndroidBridge && typeof root.AndroidBridge.playVideo === 'function');
+      hintEl = document.createElement('div');
+      hintEl.className = 'video-fallback-hint';
+      const msgSpan = document.createElement('span');
+      msgSpan.textContent = message;
+      hintEl.appendChild(msgSpan);
+      if (hasNative) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'outline compact';
+        btn.textContent = '原生播放';
+        btn.addEventListener('click', () => launchNativeVideo(src, title));
+        hintEl.appendChild(btn);
+      }
+      if (el.nextSibling) el.parentNode.insertBefore(hintEl, el.nextSibling);
+      else el.parentNode.appendChild(hintEl);
+    };
+    const armWatch = () => {
+      clearWatch();
+      waitStartTime = Number(el.currentTime) || 0;
+      timer = setTimeout(() => {
+        timer = null;
+        if (el.isConnected === false) return;
+        if (!el.paused && !el.ended && el.readyState < 3 && (Number(el.currentTime) || 0) <= waitStartTime + 0.05) {
+          showHint('视频加载较慢，可切换原生播放器');
+        }
+      }, 4000);
+    };
+    el.addEventListener('play', armWatch);
+    el.addEventListener('waiting', armWatch);
+    el.addEventListener('stalled', armWatch);
+    el.addEventListener('loadeddata', () => {
+      if (el.videoWidth === 0) showHint('当前画面暂无法解码，请点击原生播放');
+    });
+    el.addEventListener('playing', () => {
+      if (el.videoWidth === 0) showHint('当前画面暂无法解码，请点击原生播放');
+      else clearWatch();
+    });
+    el.addEventListener('timeupdate', () => {
+      if ((Number(el.currentTime) || 0) > waitStartTime + 0.05) clearWatch();
+    });
+    el.addEventListener('pause', clearWatch);
+    el.addEventListener('ended', clearWatch);
+    el.addEventListener('emptied', clearWatch);
     el.addEventListener('error', () => {
+      clearWatch();
+      if (hintEl && hintEl.parentNode) { hintEl.parentNode.removeChild(hintEl); hintEl = null; }
       if (!root.AndroidBridge || typeof root.AndroidBridge.playVideo !== 'function') return;
       const poster = videoPosterUrl(src);
       const wrap = document.createElement('button');
@@ -32,7 +113,7 @@
       wrap.style.margin = '12px 0';
       wrap.innerHTML = (poster ? '<img class="photo-preview" src="' + poster.replace(/"/g, '&quot;') + '" alt="视频封面">' : '') +
         '<span>该编码需使用原生引擎播放 · 点击播放 ▶</span>';
-      wrap.addEventListener('click', () => root.AndroidBridge.playVideo(src, title || ''));
+      wrap.addEventListener('click', () => launchNativeVideo(src, title));
       if (el.parentNode) el.parentNode.replaceChild(wrap, el);
     });
   }
@@ -131,9 +212,17 @@
         const index = Number(button.dataset.photoView.slice(host.length + 1));
         const item = photos[index];
         if (!item) return;
-        document.getElementById(host + '-preview').innerHTML = isVideo(item)
-          ? '<video class="photo-preview" controls playsinline preload="metadata" src="' + ctx.esc(item.data) + '"></video>'
-          : '<img class="photo-preview" src="' + ctx.esc(item.data) + '" alt="照片预览">';
+        const previewHost = document.getElementById(host + '-preview');
+        releaseVideos(previewHost);
+        if (isVideo(item)) {
+          const poster = videoPosterUrl(item.data);
+          previewHost.innerHTML = '<video id="' + host + '-preview-video" class="photo-preview" controls playsinline preload="metadata"' +
+            (poster ? ' poster="' + ctx.esc(poster) + '"' : '') +
+            ' src="' + ctx.esc(item.data) + '"></video>';
+          bindNativeVideoFallback('#' + host + '-preview-video', item.data, item.caption || '视频预览');
+        } else {
+          previewHost.innerHTML = '<img class="photo-preview" src="' + ctx.esc(item.data) + '" alt="照片预览">';
+        }
       });
     }
     function setPending(value) {
@@ -286,8 +375,7 @@
   function closeLightbox() {
     const box = document.querySelector('#photo-lightbox');
     if (!box || box.classList.contains('hidden')) return false;
-    const vid = box.querySelector('#lightbox-video');
-    if (vid && typeof vid.pause === 'function') { try { vid.pause(); } catch (_) {} }
+    releaseVideos(box);
     box.classList.add('hidden');
     box.innerHTML = '';
     const modalOpen = document.querySelector('#modal') && !document.querySelector('#modal').classList.contains('hidden');
@@ -298,6 +386,7 @@
     const box = document.querySelector('#photo-lightbox');
     if (!box || !src) return;
     if (isVideo(src)) {
+      pauseVideos(document.querySelector('#modal-body'));
       const hasNative = !!(root.AndroidBridge && typeof root.AndroidBridge.playVideo === 'function');
       const poster = videoPosterUrl(src);
       box.innerHTML =
@@ -305,7 +394,7 @@
         (hasNative ? '<button type="button" id="lightbox-native-play">原生播放</button>' : '') +
         '<button type="button" id="lightbox-save" class="primary">保存到相册</button>' +
         '</div><button type="button" id="lightbox-close" class="icon" aria-label="关闭全屏">×</button></div>' +
-        '<div id="lightbox-stage" class="lightbox-stage lightbox-stage-video"><video id="lightbox-video" class="lightbox-video" controls playsinline autoplay' +
+        '<div id="lightbox-stage" class="lightbox-stage lightbox-stage-video"><video id="lightbox-video" class="lightbox-video" controls playsinline preload="auto" autoplay' +
         (poster ? ' poster="' + ctx.esc(poster) + '"' : '') +
         ' src="' +
         ctx.esc(src) +
@@ -315,7 +404,7 @@
       document.body.style.overflow = 'hidden';
       ctx.on('#lightbox-close', 'click', closeLightbox);
       ctx.on('#lightbox-save', 'click', () => savePhoto(ctx, src));
-      if (hasNative) ctx.on('#lightbox-native-play', 'click', () => root.AndroidBridge.playVideo(src, caption || '视频播放'));
+      if (hasNative) ctx.on('#lightbox-native-play', 'click', () => launchNativeVideo(src, caption || '视频播放'));
       bindNativeVideoFallback('#lightbox-video', src, caption || '视频播放');
       return;
     }
@@ -464,66 +553,154 @@
       );
       if (!video) ctx.on('#gallery-preview-img', 'click', () => openLightbox(ctx, photo.data, photo.caption || ''));
       else bindNativeVideoFallback('#gallery-preview-video', photo.data, photo.caption || '视频播放');
-      if (hasNative) ctx.on('#preview-native-play', 'click', () => root.AndroidBridge.playVideo(photo.data, photo.caption || '视频播放'));
+      if (hasNative) ctx.on('#preview-native-play', 'click', () => launchNativeVideo(photo.data, photo.caption || '视频播放'));
       ctx.on('#preview-fullscreen', 'click', () => openLightbox(ctx, photo.data, photo.caption || ''));
       ctx.on('#preview-save-photo', 'click', () => savePhoto(ctx, photo.data));
-      ctx.on('#photo-back', 'click', back);
+      ctx.on('#photo-back', 'click', () => {
+        if (ctx.popModal) ctx.popModal(true);
+        else if (back) back();
+      });
     });
+  }
+  function rowForAttachment(state, event, item, photo) {
+    const C = root.IdolCore;
+    if (!item) {
+      const isPhoneEvent = !!(event.standalone_phone || event.event_type === 'phone_photo');
+      const isOtherEvent = !!(event.standalone_merch || event.event_type === 'merch_only');
+      return {
+        photo,
+        event,
+        item: null,
+        category: isPhoneEvent ? 'phone' : isOtherEvent ? 'other' : 'event',
+        date: String(event.date || '').slice(0, 10),
+        members: [],
+        groups: C.names(event.performing_groups),
+      };
+    }
+    const k = C.kind(item), isProd = k === 'merch' || k === 'special_drink', phone = C.isPhone(item, event);
+    const category = phone ? 'phone' : isProd ? 'other' : 'cheki';
+    const rawDate = (event.standalone_phone && (event.interactions || []).length === 1)
+      ? (event.date || item.shot_at || '')
+      : isProd
+        ? (event.date || '')
+        : (item.shot_at || event.date || '');
+    const members = typeof C.linkedMemberIds === 'function' ? C.linkedMemberIds(item, state) : C.participantIds(item);
+    const groups = typeof C.itemGroups === 'function' ? C.itemGroups(item, state, event) : C.interactionGroups(item, state, event);
+    return { photo, event, item, category, date: String(rawDate).slice(0, 10), members, groups };
   }
   const albumView={category:'all',query:'',limit:30};
   function albumRows(state){
     const rows=[];
     for(const event of state.records){
-      for(const photo of event.attachments||[])rows.push({photo,event,item:null,category:event.standalone_phone?'phone':'event',date:String(event.date||'').slice(0,10),members:[],groups:root.IdolCore.names(event.performing_groups)});
-      for(const item of (event.interactions||[]).filter(item=>root.IdolCore.kind(item)!=='merch')){
-        const rawDate=(event.standalone_phone&&(event.interactions||[]).length===1)?(event.date||item.shot_at||''):(item.shot_at||event.date||'');
-        for(const photo of item.attachments||[])rows.push({photo,event,item,category:root.IdolCore.kind(item)==='phone'?'phone':'cheki',date:String(rawDate).slice(0,10),members:root.IdolCore.participantIds(item),groups:root.IdolCore.interactionGroups(item,state,event)});
+      for(const photo of event.attachments||[])rows.push(rowForAttachment(state,event,null,photo));
+      for(const item of (event.interactions||[])){
+        for(const photo of item.attachments||[])rows.push(rowForAttachment(state,event,item,photo));
       }
     }
     return rows.sort((a,b)=>b.date.localeCompare(a.date)||String(b.photo.id).localeCompare(String(a.photo.id)));
   }
+  function openMediaDetail(ctx,row,siblings){
+    const liveCtx=ctx.fresh?ctx.fresh():ctx;
+    const C=liveCtx.C;
+    const k=row.item?C.kind(row.item):'';
+    const isProd=k==='merch'||k==='special_drink';
+    const video=isVideo(row.photo);
+    const hasNative=!!(video&&root.AndroidBridge&&typeof root.AndroidBridge.playVideo==='function');
+    const poster=video?videoPosterUrl(row.photo.data):'';
+    const hasAv=!!(root.IdolPeople&&typeof root.IdolPeople.avatar==='function');
+    const typeLine=isProd?liveCtx.detailLine('消费类别',(k==='special_drink'?'特调':'周边')+' · '+C.itemName(row.item)):'';
+    const memberChipsHtml=row.members.length
+      ?'<div class="detail-line detail-line-chips"><span>成员</span><div class="chips event-org-chips">'+row.members.map(id=>{
+        const prof=C.resolveMember(liveCtx.state,id);
+        return '<button type="button" class="organizer-chip" data-album-member="'+liveCtx.esc(id)+'">'+(hasAv?root.IdolPeople.avatar(liveCtx,prof,'sm'):'')+'<span>'+liveCtx.esc(C.memberLabel(prof,liveCtx.state))+'</span></button>';
+      }).join('')+'</div></div>'
+      :'';
+    const showGroups=(isProd||(row.item&&C.isGroupItem(row.item))||!row.members.length)&&row.groups.length;
+    const groupChipsHtml=showGroups
+      ?'<div class="detail-line detail-line-chips"><span>团体</span><div class="chips event-org-chips">'+row.groups.map(gName=>'<button type="button" class="organizer-chip" data-album-group="'+liveCtx.esc(gName)+'">'+(hasAv?root.IdolPeople.avatar(liveCtx,C.groupProfile(liveCtx.state,gName),'sm'):'')+'<span>'+liveCtx.esc(gName)+'</span></button>').join('')+'</div></div>'
+      :'';
+    const targetLine=(memberChipsHtml||groupChipsHtml)
+      ?(memberChipsHtml+groupChipsHtml)
+      :liveCtx.detailLine('归属',k==='merch'?'周边记录':k==='special_drink'?'特调记录':'活动照片');
+    const eventLine=row.event.standalone_phone
+      ?liveCtx.detailLine('所属活动','未绑定具体活动')
+      :'<div class="detail-line"><span>所属活动</span><span class="detail-links"><button type="button" class="detail-link-btn" id="album-event-link">'+liveCtx.esc(row.event.event_name)+' ›</button></span></div>';
+    const switcherHtml=Array.isArray(siblings)&&siblings.length>1
+      ?'<div class="media-switcher" aria-label="同条记录媒体切换">'+siblings.map((sib,idx)=>{
+        const active=sib.photo.id===row.photo.id?' active':'';
+        return '<button type="button" class="media-switch-btn'+active+'" data-media-switch="'+idx+'">'+thumbVisual(liveCtx,sib.photo,'媒体 '+(idx+1))+'</button>';
+      }).join('')+'</div>'
+      :'';
+    const lightboxCaption=row.photo.caption||(row.item?C.itemName(row.item):row.event.event_name);
+    const navKey=Array.isArray(siblings)&&siblings.length>1
+      ?('media-group:'+row.event.id+':'+(row.item?(row.item.id||row.event.interactions.indexOf(row.item)):'event'))
+      :('album-photo:'+row.photo.id);
+    liveCtx.modal(
+      video?'视频详情':'照片详情',
+      (video?'<video id="album-preview-video" class="photo-preview" controls playsinline preload="metadata"'+(poster?' poster="'+liveCtx.esc(poster)+'"':'')+' src="'+liveCtx.esc(row.photo.data)+'"></video>':'<img id="album-preview-img" class="photo-preview clickable" src="'+liveCtx.esc(row.photo.data)+'" alt="照片预览">')+
+      switcherHtml+
+      liveCtx.detailLine('日期',row.date.slice(0,10))+
+      typeLine+
+      targetLine+
+      eventLine+
+      (row.photo.caption?'<p>'+liveCtx.esc(row.photo.caption)+'</p>':'')+
+      '<div class="actions"><button id="album-fullscreen" class="outline">'+(video?'全屏播放':'全屏 / 放大')+'</button>'+(hasNative?'<button id="album-native-play" class="outline">原生播放</button>':'')+'<button id="album-save-photo" class="primary">保存到相册</button></div>'+
+      '<div class="actions"><button id="album-open-record" class="outline">查看原记录</button>'+(row.item&&C.kind(row.item)==='phone'?'<button id="album-edit-phone" class="primary">编辑手机合影</button>':'')+'</div>',
+      false,
+      {key:navKey,restore:()=>openMediaDetail(liveCtx.fresh?liveCtx.fresh():liveCtx,row,siblings)}
+    );
+    if(!video)liveCtx.on('#album-preview-img','click',()=>openLightbox(liveCtx,row.photo.data,lightboxCaption));else bindNativeVideoFallback('#album-preview-video',row.photo.data,lightboxCaption);
+    if(hasNative)liveCtx.on('#album-native-play','click',()=>launchNativeVideo(row.photo.data,lightboxCaption));
+    liveCtx.on('#album-fullscreen','click',()=>openLightbox(liveCtx,row.photo.data,lightboxCaption));
+    liveCtx.on('#album-save-photo','click',()=>savePhoto(liveCtx,row.photo.data));
+    liveCtx.on('#album-open-record','click',()=>liveCtx.onEvent(row.event.id));
+    liveCtx.on('#album-event-link','click',()=>liveCtx.onEvent(row.event.id));
+    liveCtx.allOn('[data-album-member]','click',btn=>{if(liveCtx.onMember)liveCtx.onMember(btn.dataset.albumMember);});
+    liveCtx.allOn('[data-album-group]','click',btn=>{if(liveCtx.onGroup)liveCtx.onGroup(btn.dataset.albumGroup);});
+    liveCtx.on('#album-edit-phone','click',()=>liveCtx.onEditItem(row.event.id,row.event.interactions.indexOf(row.item),null,'phone'));
+    if(Array.isArray(siblings)&&siblings.length>1){
+      liveCtx.allOn('[data-media-switch]','click',btn=>{
+        const nextRow=siblings[Number(btn.dataset.mediaSwitch)];
+        if(nextRow&&nextRow.photo.id!==row.photo.id)openMediaDetail(liveCtx,nextRow,siblings);
+      });
+    }
+  }
+  function openItemMedia(ctx,eventId,itemIndex,photoIndex){
+    const liveCtx=ctx.fresh?ctx.fresh():ctx;
+    const event=(liveCtx.state&&liveCtx.state.records||[]).find(r=>r.id===eventId);
+    if(!event)return;
+    const item=(itemIndex!=null&&itemIndex>=0&&Number.isInteger(Number(itemIndex)))?(event.interactions||[])[Number(itemIndex)]:null;
+    const attachments=item?(item.attachments||[]):(event.attachments||[]);
+    if(!attachments.length)return;
+    const siblings=attachments.map(photo=>rowForAttachment(liveCtx.state,event,item,photo));
+    const idx=Math.max(0,Math.min(siblings.length-1,Number(photoIndex)||0));
+    openMediaDetail(liveCtx,siblings[idx],siblings);
+  }
   function page(ctx){
-    return '<div class="row"><h1>照片</h1><button id="add-phone-photo" class="primary compact">＋ 手机合影</button></div><div class="segmented">'+Object.entries({all:'全部',event:'演出合影',cheki:'拍立得合影',phone:'手机合影'}).map(([key,label])=>'<button data-album-category="'+key+'" class="'+(key===albumView.category?'active':'')+'">'+label+'</button>').join('')+'</div><input id="album-search" class="search" autocomplete="off" placeholder="搜索活动、成员、团体或照片/视频说明" value="'+ctx.esc(albumView.query)+'"><div id="album-results"></div>';
+    return '<div class="row"><h1>照片</h1><button id="add-phone-photo" class="primary compact">＋ 手机合影</button></div><div class="segmented album-segmented">'+Object.entries({all:'全部',event:'演出',cheki:'拍立得',phone:'手机合影',other:'其它'}).map(([key,label])=>'<button data-album-category="'+key+'" class="'+(key===albumView.category?'active':'')+'">'+label+'</button>').join('')+'</div><input id="album-search" class="search" autocomplete="off" placeholder="搜索活动、成员、团体或照片/视频说明" value="'+ctx.esc(albumView.query)+'"><div id="album-results"></div>';
   }
   function bindPage(ctx){
-    function results(){
-      const rows=albumRows(ctx.state).filter(row=>(albumView.category==='all'||row.category===albumView.category)&&ctx.C.search({event:row.event.event_name,note:row.item&&row.item.note,caption:row.photo.caption,group:row.item&&row.item.group_name,groups:row.groups,members:row.members.map(id=>ctx.C.resolveMember(ctx.state,id))},albumView.query,root.IdolPinyin));
-      const videoCount=rows.filter(row=>isVideo(row.photo)).length;
-      document.querySelector('#album-results').innerHTML='<p class="subtle">'+(videoCount?rows.length+' 项媒体（含 '+videoCount+' 个视频）':rows.length+' 张照片')+' · 时间由近到远</p><div class="photo-grid">'+rows.slice(0,albumView.limit).map((row,index)=>'<button class="album-card" data-album-photo="'+index+'">'+thumbVisual(ctx,row.photo,'记录照片')+'<strong>'+ctx.esc(row.item?ctx.C.itemName(row.item):row.event.event_name)+'</strong><small>'+ctx.esc(row.date.slice(0,10))+'</small><small>'+ctx.esc(row.event.standalone_phone?'独立手机合影':row.item?row.event.event_name:'演出合影')+'</small></button>').join('')+'</div>'+(rows.length?'':ctx.empty('暂无匹配的媒体，可添加手机合影或在原记录中添加照片'))+(rows.length>albumView.limit?'<button id="album-more" class="outline" style="width:100%">再显示 30 项</button>':'');
-      function openAlbumDetail(row){
-        const liveCtx=ctx.fresh?ctx.fresh():ctx;
-        const video=isVideo(row.photo);
-        const hasNative=!!(video&&root.AndroidBridge&&typeof root.AndroidBridge.playVideo==='function');
-        const poster=video?videoPosterUrl(row.photo.data):'';
-        const hasAv=!!(root.IdolPeople&&typeof root.IdolPeople.avatar==='function');
-        let targetLine='';
-        if(row.members.length){
-          targetLine='<div class="detail-line detail-line-chips"><span>成员</span><div class="chips event-org-chips">'+row.members.map(id=>{
-            const prof=liveCtx.C.resolveMember(liveCtx.state,id);
-            return '<button type="button" class="organizer-chip" data-album-member="'+liveCtx.esc(id)+'">'+(hasAv?root.IdolPeople.avatar(liveCtx,prof,'sm'):'')+'<span>'+liveCtx.esc(liveCtx.C.memberLabel(prof,liveCtx.state))+'</span></button>';
-          }).join('')+'</div></div>';
-        }else if(row.item&&liveCtx.C.isGroupItem(row.item)){
-          const gName=row.item.group_name||'未知团体';
-          targetLine='<div class="detail-line detail-line-chips"><span>团体</span><div class="chips event-org-chips"><button type="button" class="organizer-chip" data-album-group="'+liveCtx.esc(gName)+'">'+(hasAv?root.IdolPeople.avatar(liveCtx,liveCtx.C.groupProfile(liveCtx.state,gName),'sm'):'')+'<span>'+liveCtx.esc(gName)+'</span></button></div></div>';
-        }else{
-          targetLine=liveCtx.detailLine('成员','活动照片');
-        }
-        const eventLine=row.event.standalone_phone
-          ?liveCtx.detailLine('所属活动','未绑定具体活动')
-          :'<div class="detail-line"><span>所属活动</span><span class="detail-links"><button type="button" class="detail-link-btn" id="album-event-link">'+liveCtx.esc(row.event.event_name)+' ›</button></span></div>';
-        const lightboxCaption=row.photo.caption||(row.item?liveCtx.C.itemName(row.item):row.event.event_name);
-        liveCtx.modal(video?'视频详情':'照片详情',(video?'<video id="album-preview-video" class="photo-preview" controls playsinline preload="metadata"'+(poster?' poster="'+liveCtx.esc(poster)+'"':'')+' src="'+liveCtx.esc(row.photo.data)+'"></video>':'<img id="album-preview-img" class="photo-preview clickable" src="'+liveCtx.esc(row.photo.data)+'" alt="照片预览">')+liveCtx.detailLine('日期',row.date.slice(0,10))+targetLine+eventLine+(row.photo.caption?'<p>'+liveCtx.esc(row.photo.caption)+'</p>':'')+'<div class="actions"><button id="album-fullscreen" class="outline">'+(video?'全屏播放':'全屏 / 放大')+'</button>'+(hasNative?'<button id="album-native-play" class="outline">原生播放</button>':'')+'<button id="album-save-photo" class="primary">保存到相册</button></div><div class="actions"><button id="album-open-record" class="outline">查看原记录</button>'+(row.item&&liveCtx.C.kind(row.item)==='phone'?'<button id="album-edit-phone" class="primary">编辑手机合影</button>':'')+'</div>',false,{key:'album-photo:'+row.photo.id,restore:()=>openAlbumDetail(row)});
-        if(!video)liveCtx.on('#album-preview-img','click',()=>openLightbox(liveCtx,row.photo.data,lightboxCaption));else bindNativeVideoFallback('#album-preview-video',row.photo.data,lightboxCaption);
-        if(hasNative)liveCtx.on('#album-native-play','click',()=>root.AndroidBridge.playVideo(row.photo.data,lightboxCaption));
-        liveCtx.on('#album-fullscreen','click',()=>openLightbox(liveCtx,row.photo.data,lightboxCaption));
-        liveCtx.on('#album-save-photo','click',()=>savePhoto(liveCtx,row.photo.data));
-        liveCtx.on('#album-open-record','click',()=>liveCtx.onEvent(row.event.id));
-        liveCtx.on('#album-event-link','click',()=>liveCtx.onEvent(row.event.id));
-        liveCtx.allOn('[data-album-member]','click',btn=>{if(liveCtx.onMember)liveCtx.onMember(btn.dataset.albumMember);});
-        liveCtx.allOn('[data-album-group]','click',btn=>{if(liveCtx.onGroup)liveCtx.onGroup(btn.dataset.albumGroup);});
-        liveCtx.on('#album-edit-phone','click',()=>liveCtx.onEditItem(row.event.id,row.event.interactions.indexOf(row.item),null,'phone'));
+    function subtitle(row){
+      if(row.event.standalone_phone)return '独立手机合影';
+      if(row.item){
+        const k=ctx.C.kind(row.item);
+        if(k==='merch')return '周边 · '+(row.event.event_name||'未命名活动');
+        if(k==='special_drink')return '特调 · '+(row.event.event_name||'未命名活动');
+        return row.event.event_name||'未命名活动';
       }
-      ctx.allOn('[data-album-photo]','click',button=>{const row=rows[Number(button.dataset.albumPhoto)];if(row)openAlbumDetail(row);});
+      return (row.event.standalone_merch||row.event.event_type==='merch_only')?'周边图片':'演出合影';
+    }
+    function results(){
+      const rows=albumRows(ctx.state).filter(row=>(albumView.category==='all'||row.category===albumView.category)&&ctx.C.search({event:row.event.event_name,item:row.item?ctx.C.itemName(row.item):'',note:row.item&&row.item.note,caption:row.photo.caption,group:row.item&&row.item.group_name,groups:row.groups,members:row.members.map(id=>ctx.C.resolveMember(ctx.state,id))},albumView.query,root.IdolPinyin));
+      const videoCount=rows.filter(row=>isVideo(row.photo)).length;
+      document.querySelector('#album-results').innerHTML='<p class="subtle">'+(videoCount?rows.length+' 项媒体（含 '+videoCount+' 个视频）':rows.length+' 张照片')+' · 时间由近到远</p><div class="photo-grid">'+rows.slice(0,albumView.limit).map((row,index)=>'<button class="album-card" data-album-photo="'+index+'">'+thumbVisual(ctx,row.photo,'记录照片')+'<strong>'+ctx.esc(row.item?ctx.C.itemName(row.item):row.event.event_name)+'</strong><small>'+ctx.esc(row.date.slice(0,10))+'</small><small>'+ctx.esc(subtitle(row))+'</small></button>').join('')+'</div>'+(rows.length?'':ctx.empty('暂无匹配的媒体，可添加手机合影或在原记录中添加照片'))+(rows.length>albumView.limit?'<button id="album-more" class="outline" style="width:100%">再显示 30 项</button>':'');
+      ctx.allOn('[data-album-photo]','click',button=>{
+        const row=rows[Number(button.dataset.albumPhoto)];
+        if(!row)return;
+        const container=row.item?(row.item.attachments||[]):(row.event.attachments||[]);
+        const siblings=container.length>1?container.map(photo=>rowForAttachment(ctx.state,row.event,row.item,photo)):null;
+        openMediaDetail(ctx,row,siblings);
+      });
       ctx.on('#album-more','click',()=>{albumView.limit+=30;results();});
     }
     ctx.on('#add-phone-photo','click',()=>ctx.onEditItem(null,null,null,'phone'));
@@ -539,5 +716,5 @@
   root.onNativePhoto = (token, data) => {
     root.onNativePhotos(token, data == null ? [] : [data]);
   };
-  root.IdolPhotos = { editor, gallery, bindGallery, page, bindPage, albumRows, openLightbox, closeLightbox, isVideo };
+  root.IdolPhotos = { editor, gallery, bindGallery, page, bindPage, albumRows, openMediaDetail, openItemMedia, openLightbox, closeLightbox, pauseVideos, releaseVideos, isVideo };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

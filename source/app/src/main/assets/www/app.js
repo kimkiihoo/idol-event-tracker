@@ -7,7 +7,7 @@ const F={cheki:'普通切',signed:'签名切',unsigned:'无签切',online:'电�
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const cash=v=>'¥'+C.money(v),today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
 const uid=()=>window.crypto&&crypto.randomUUID?crypto.randomUUID().replace(/-/g,''):Date.now().toString(36)+Math.random().toString(36).slice(2);
-let state,storageError='',tab='home',period='month',anchor=today(),customStart=today().slice(0,7)+'-01',customEnd=today(),query='',eventType='',venueFilter='',memberFilter='',organizerFilter='',limit=30,closeGuard=null,toastTimer,modalStack=[],currentModalNav=null,poppingModal=false;
+let state,storageError='',tab='home',period='month',anchor=today(),customStart=today().slice(0,7)+'-01',customEnd=today(),query='',eventType='',venueFilter='',memberFilter='',organizerFilter='',limit=30,closeGuard=null,toastTimer,modalStack=[],currentModalNav=null,poppingModal=false,savedWindowScrollY=0,modalRenderSeq=0,windowScrollSeq=0;
 function notice(msg){clearTimeout(toastTimer);$('#toast').textContent=msg;$('#toast').classList.remove('hidden');toastTimer=setTimeout(()=>$('#toast').classList.add('hidden'),5000);}
 window.onNativeNotice=(msg)=>notice(msg);
 function showError(err){const target=$('#modal').classList.contains('hidden')?null:$('#form-error');if(target){target.textContent=err.message;target.scrollIntoView({block:'nearest'});}else notice(err.message);}
@@ -21,20 +21,96 @@ function select(label,id,map,value){return '<label class="field"><span>'+label+'
 function textArea(label,id,value=''){return '<label class="field"><span>'+label+'</span><textarea id="'+id+'">'+esc(value)+'</textarea></label>';}
 function empty(msg='这一时段还没有记录'){return '<div class="empty">'+esc(msg)+'</div>';}
 function detailLine(k,v){return '<div class="detail-line"><span>'+esc(k)+'</span><span>'+esc(v)+'</span></div>';}
+function getWindowScrollY(){
+ if(typeof window.scrollY==='number'&&Number.isFinite(window.scrollY))return window.scrollY;
+ if(typeof window.pageYOffset==='number'&&Number.isFinite(window.pageYOffset))return window.pageYOffset;
+ const de=document.documentElement;
+ return de&&typeof de.scrollTop==='number'?de.scrollTop:0;
+}
+function applyWindowScroll(y){
+ const target=Math.max(0,Number(y)||0),seq=windowScrollSeq;
+ const apply=()=>{
+  if(seq!==windowScrollSeq)return;
+  if(typeof window.scrollTo==='function')window.scrollTo(0,target);
+  if(document.documentElement)document.documentElement.scrollTop=target;
+ };
+ apply();
+ if(typeof window.requestAnimationFrame==='function'){
+  window.requestAnimationFrame(()=>{apply();window.requestAnimationFrame(apply);});
+ }
+}
+function applySheetScroll(scrollTop){
+ const sheet=$('.sheet'),target=Math.max(0,Number(scrollTop)||0),seq=modalRenderSeq;
+ if(!sheet)return;
+ sheet.scrollTop=target;
+ if(typeof window.requestAnimationFrame==='function'){
+  window.requestAnimationFrame(()=>{
+   if(seq!==modalRenderSeq||$('#modal').classList.contains('hidden'))return;
+   const s=$('.sheet');if(s)s.scrollTop=target;
+   window.requestAnimationFrame(()=>{
+    if(seq!==modalRenderSeq||$('#modal').classList.contains('hidden'))return;
+    const s2=$('.sheet');if(s2)s2.scrollTop=target;
+   });
+  });
+ }
+}
+function captureModalFrame(nav){
+ const sheet=$('.sheet');
+ let savedState;
+ if(typeof nav.snapshot==='function'){try{savedState=nav.snapshot();}catch(_){}}
+ return Object.assign({},nav,{
+  scrollTop:sheet&&typeof sheet.scrollTop==='number'?sheet.scrollTop:0,
+  detailsOpen:$$('#modal-body details').map(d=>!!d.open),
+  savedState
+ });
+}
+function restoreDetails(detailsOpen){
+ if(!Array.isArray(detailsOpen)||!detailsOpen.length)return;
+ const list=$$('#modal-body details');
+ for(let i=0;i<list.length&&i<detailsOpen.length;i++)list[i].open=!!detailsOpen[i];
+}
+function hasPrevModal(key){
+ return modalStack.length>0&&(!key||modalStack[modalStack.length-1].key===key);
+}
 function syncModalBack(){const btn=$('#modal-back');if(btn)btn.classList.toggle('hidden',modalStack.length===0);}
 function modal(title,html,guardClose,navMeta){
  const open=!$('#modal').classList.contains('hidden');
+ const sheet=$('.sheet');
+ const prevScrollTop=sheet&&typeof sheet.scrollTop==='number'?sheet.scrollTop:0;
+ const prevDetailsOpen=open?$$('#modal-body details').map(d=>!!d.open):null;
+ if(!open)savedWindowScrollY=getWindowScrollY();
  const nextNav=navMeta&&typeof navMeta.restore==='function'?navMeta:null;
- if(!poppingModal&&open&&currentModalNav&&(!nextNav||nextNav.key!==currentModalNav.key)){
-  modalStack.push(currentModalNav);
+ const sameKey=!!(open&&currentModalNav&&nextNav&&nextNav.key===currentModalNav.key);
+ if(!poppingModal&&open&&currentModalNav&&!sameKey){
+  modalStack.push(captureModalFrame(currentModalNav));
   if(modalStack.length>30)modalStack.shift();
  }
+ if(!poppingModal&&open&&!currentModalNav&&nextNav&&modalStack.length&&modalStack[modalStack.length-1].key===nextNav.key){
+  modalStack.pop();
+ }
  currentModalNav=nextNav;
- $('#modal-title').textContent=title;$('#modal-body').onclick=null;$('#modal-body').innerHTML=html;$('#modal').classList.remove('hidden');$('.sheet').scrollTop=0;document.body.style.overflow='hidden';closeGuard=guardClose||null;
+ modalRenderSeq++;
+ if(window.IdolPhotos&&window.IdolPhotos.releaseVideos)window.IdolPhotos.releaseVideos($('#modal-body'));
+ $('#modal-title').textContent=title;$('#modal-body').onclick=null;$('#modal-body').innerHTML=html;$('#modal').classList.remove('hidden');
+ if(!poppingModal){
+  if(navMeta&&navMeta.preserveScroll&&open){
+   restoreDetails(prevDetailsOpen);
+   applySheetScroll(prevScrollTop);
+  }else if(sheet){
+   sheet.scrollTop=0;
+  }
+ }
+ document.body.style.overflow='hidden';closeGuard=guardClose||null;
  syncModalBack();
 }
 function askConfirm(opts,onYes){const cfg=typeof opts==='string'?{message:opts}:Object.assign({},opts);const box=$('#confirm-dialog');if(!box){if(confirm(cfg.message))onYes();return;}$('#confirm-title').textContent=cfg.title||'请确认';$('#confirm-message').textContent=cfg.message||'';const ok=$('#confirm-ok'),cancel=$('#confirm-cancel');ok.textContent=cfg.okText||'确认';cancel.textContent=cfg.cancelText||'取消';ok.classList.toggle('danger',!!cfg.danger);ok.classList.toggle('primary',!cfg.danger);box.classList.remove('hidden');cancel.onclick=()=>{box.classList.add('hidden');};ok.onclick=()=>{box.classList.add('hidden');onYes();};}
-function finishCloseModal(){modalStack=[];currentModalNav=null;syncModalBack();$('#modal').classList.add('hidden');document.body.style.overflow='';closeGuard=null;}
+function finishCloseModal(){
+ if(window.IdolPhotos&&window.IdolPhotos.releaseVideos)window.IdolPhotos.releaseVideos($('#modal-body'));
+ modalStack=[];currentModalNav=null;modalRenderSeq++;syncModalBack();
+ $('#modal').classList.add('hidden');document.body.style.overflow='';closeGuard=null;
+ const y=savedWindowScrollY;savedWindowScrollY=0;
+ if(y>0){windowScrollSeq++;applyWindowScroll(y);}
+}
 function popModal(force){
  if(!modalStack.length){closeModal(force);return;}
  const runPop=()=>{
@@ -42,8 +118,14 @@ function popModal(force){
    const prev=modalStack.pop();
    closeGuard=null;
    poppingModal=true;
-   try{prev.restore();poppingModal=false;syncModalBack();return;}
-   catch(_){poppingModal=false;}
+   try{
+    prev.restore(prev.savedState);
+    poppingModal=false;
+    restoreDetails(prev.detailsOpen);
+    applySheetScroll(prev.scrollTop);
+    syncModalBack();
+    return;
+   }catch(_){poppingModal=false;}
   }
   finishCloseModal();
  };
@@ -75,22 +157,32 @@ function overviewMetric(kind,label,value){
 function itemAvatars(item){
  if(!item||!window.IdolPeople||!window.IdolPeople.avatar)return '';
  const ctx={esc,C,state};
+ const k=C.kind(item);
+ if(k==='merch'||k==='special_drink'){
+  const mIds=C.linkedMemberIds?C.linkedMemberIds(item,state):[];
+  if(mIds.length)return '<div class="avatar-stack">'+mIds.map(id=>window.IdolPeople.avatar(ctx,C.resolveMember(state,id))).join('')+'</div>';
+  const gList=C.itemGroups?C.itemGroups(item,state,null):[];
+  if(gList.length)return '<div class="avatar-stack">'+gList.slice(0,3).map(g=>window.IdolPeople.avatar(ctx,C.groupProfile(state,g))).join('')+'</div>';
+  return '';
+ }
  if(C.isGroupItem(item))return '<div class="avatar-stack">'+window.IdolPeople.avatar(ctx,C.groupProfile(state,C.itemName(item)))+'</div>';
  const ids=C.participantIds(item);if(!ids.length)return '';
  return '<div class="avatar-stack">'+ids.map(id=>window.IdolPeople.avatar(ctx,C.resolveMember(state,id))).join('')+'</div>';
 }
-function showOverviewDetail(kind,records,label){
- const titles={total:'总支出',events:'活动记录',performances:'演出场次',benefits:'特典',phone:'手机合影',days:'有记录的日期',ticket:'门票',drink:'Drink代',merch:'周边'};
+function showOverviewDetail(kind,records,label,restoredState){
+ const titles={total:'总支出',events:'活动记录',performances:'演出场次',benefits:'特典',phone:'手机合影',days:'有记录的日期',ticket:'门票',drink:'Drink代',merch:'周边',special_drink:'特调'};
+ const sourceRecords=typeof records==='function'?records():records;
  const rows=[];
- for(const event of records){
+ for(const event of sourceRecords){
   if(kind==='performances'&&event.event_type!=='performance')continue;
-  if(['benefits','phone','merch'].includes(kind)||kind.startsWith('form.')){
+  if(['benefits','phone','merch','special_drink'].includes(kind)||kind.startsWith('form.')){
    for(const item of event.interactions){
-    const k=C.kind(item),phone=C.isPhone(item,event);
-    if(kind==='benefits'&&(k==='merch'||phone))continue;
+    const k=C.kind(item),prod=k==='merch'||k==='special_drink',phone=C.isPhone(item,event);
+    if(kind==='benefits'&&(prod||phone))continue;
     if(kind==='phone'&&!phone)continue;
     if(kind==='merch'&&k!=='merch')continue;
-    if(kind.startsWith('form.')&&(k==='merch'||phone||C.form(item,event.event_type,event)!==kind.slice(5)))continue;
+    if(kind==='special_drink'&&k!=='special_drink')continue;
+    if(kind.startsWith('form.')&&(prod||phone||C.form(item,event.event_type,event)!==kind.slice(5)))continue;
     rows.push({event,item,cost:C.itemTotal(item)});
    }
   }else{
@@ -99,19 +191,42 @@ function showOverviewDetail(kind,records,label){
    rows.push({event,cost});
   }
  }
- let visible=30;
- function paint(){
+ let visible=restoredState&&Number(restoredState.visible)>0?Number(restoredState.visible):30;
+ const unit=kind==='merch'?' 件':kind==='special_drink'?' 杯':' 张';
+ const badgeCtx={esc,C,state};
+ function paint(keepScroll){
   const total=rows.reduce((sum,row)=>sum+row.cost,0),count=rows.reduce((sum,row)=>sum+(row.item?C.count(row.item):1),0);
   const days=new Set(rows.map(row=>row.event.date)).size;
-  modal((titles[kind]||F[kind.slice(5)]||'消费')+' · 详情','<p class="subtle">'+esc(label||'全部历史')+' · 按活动日期</p><div class="card">'+detailLine('金额合计',cash(total))+detailLine('记录数',rows.length+' 条')+(rows.some(row=>row.item)?detailLine('数量合计',count+(kind==='merch'?' 件':' 张')):detailLine('有记录的日期',days+' 天'))+'</div>'+rows.slice(0,visible).map(row=>{const faces=row.item?itemAvatars(row.item):'',title=esc(row.item?C.itemName(row.item):row.event.event_name),heading=faces?'<div class="item-member">'+faces+'<strong>'+title+'</strong></div>':'<strong>'+title+'</strong>';return '<button class="interaction-card" data-detail-event="'+esc(row.event.id)+'"><div class="row">'+heading+'<strong class="nowrap">'+cash(row.cost)+'</strong></div><p>'+esc(row.event.date+' · '+(row.item?row.event.event_name:[row.event.city,row.event.venue].filter(Boolean).join(' · ')))+'</p>'+(row.item?'<p>'+C.count(row.item)+(kind==='merch'?' 件':' 张')+'</p>':'')+'</button>';}).join('')+(rows.length?'':empty('本时段暂无记录'))+(rows.length>visible?'<button id="more-overview-detail" class="outline" style="width:100%">再显示 30 条</button>':''),false,{key:'overview:'+kind+':'+(label||''),restore:()=>showOverviewDetail(kind,records,label)});
-  allOn('[data-detail-event]','click',element=>showEvent(element.dataset.detailEvent));
-  on('#more-overview-detail','click',()=>{visible+=30;paint();});
+  const listHtml=rows.slice(0,visible).map(row=>{
+   const faces=row.item?itemAvatars(row.item):'',title=esc(row.item?C.itemName(row.item):row.event.event_name),heading=faces?'<div class="item-member">'+faces+'<strong>'+title+'</strong></div>':'<strong>'+title+'</strong>';
+   const atts=row.item?row.item.attachments:row.event.attachments;
+   const itemIdx=row.item?row.event.interactions.indexOf(row.item):-1;
+   const badge=(window.IdolPeople&&window.IdolPeople.mediaBadge)?window.IdolPeople.mediaBadge(badgeCtx,atts,row.event.id,itemIdx):'';
+   const meta='<p>'+esc(row.event.date+' · '+(row.item?row.event.event_name:[row.event.city,row.event.venue].filter(Boolean).join(' · ')))+'</p>'+(row.item?'<p>'+C.count(row.item)+unit+'</p>':'');
+   return '<div class="interaction-card interaction-card-shell" data-detail-event="'+esc(row.event.id)+'" role="button" tabindex="0"><div class="row">'+heading+'<strong class="nowrap">'+cash(row.cost)+'</strong></div><div class="interaction-card-lower"><div class="interaction-card-body">'+meta+'</div>'+badge+'</div></div>';
+  }).join('');
+  modal((titles[kind]||F[kind.slice(5)]||'消费')+' · 详情','<p class="subtle">'+esc(label||'全部历史')+' · 按活动日期</p><div class="card">'+detailLine('金额合计',cash(total))+detailLine('记录数',rows.length+' 条')+(rows.some(row=>row.item)?detailLine('数量合计',count+unit):detailLine('有记录的日期',days+' 天'))+'</div>'+listHtml+(rows.length?'':empty('本时段暂无记录'))+(rows.length>visible?'<button id="more-overview-detail" class="outline" style="width:100%">再显示 30 条</button>':''),false,{key:'overview:'+kind+':'+(label||''),snapshot:()=>({visible}),preserveScroll:!!keepScroll,restore:saved=>showOverviewDetail(kind,records,label,saved)});
+  allOn('[data-detail-event]','click',(element,event)=>{
+   if(event&&event.target&&typeof event.target.closest==='function'&&event.target.closest('[data-row-media-event]'))return;
+   showEvent(element.dataset.detailEvent);
+  });
+  allOn('[data-detail-event]','keydown',(element,event)=>{
+   if(!event||(event.key!=='Enter'&&event.key!==' '))return;
+   if(event.target&&typeof event.target.closest==='function'&&event.target.closest('[data-row-media-event]'))return;
+   if(typeof event.preventDefault==='function')event.preventDefault();
+   showEvent(element.dataset.detailEvent);
+  });
+  allOn('[data-row-media-event]','click',(element,event)=>{
+   if(event&&typeof event.stopPropagation==='function')event.stopPropagation();
+   if(window.IdolPhotos&&window.IdolPhotos.openItemMedia)window.IdolPhotos.openItemMedia(peopleContext(),element.dataset.rowMediaEvent,Number(element.dataset.rowMediaItem));
+  });
+  on('#more-overview-detail','click',()=>{visible+=30;paint(true);});
  }
  paint();
 }
 function renderHome(){
  const month=today().slice(0,7),rows=state.records.filter(e=>e.date.startsWith(month)),s=C.stats(rows),budget=C.budgetForMonth(state.config,month),left=budget-s.total;
- const homeCosts=[['ticket','门票',s.ticket],['drink','Drink代',s.drink],['benefits','特典',s.benefit],...(s.phone||s.phoneCount?[['phone','手机合影',s.phone]]:[]),['merch','周边',s.merch]];
+ const homeCosts=[['ticket','门票',s.ticket],['drink','Drink代',s.drink],['benefits','特典',s.benefit],...(s.phone||s.phoneCount?[['phone','手机合影',s.phone]]:[]),...(s.specialDrink||s.specialDrinkCount?[['special_drink','特调',s.specialDrink]]:[]),['merch','周边',s.merch]];
  return '<div class="intro"><p>'+esc(month)+' · 本月手账</p></div><div class="home-columns"><section class="hero"><small>本月总支出</small><button class="value overview-metric" data-overview-detail="total" aria-label="查看总支出详情"><span>¥ </span>'+C.money(s.total)+' ›</button><div class="hero-grid">'+overviewMetric('events','活动记录',s.eventCount)+overviewMetric('performances','演出场次',s.eventTypes.performance||0)+overviewMetric('benefits','特典张',s.ticketCount)+'</div><div class="separator"></div><div class="row"><small>'+(budget?'月预算 '+cash(budget):'尚未设置月预算')+'</small><small>'+(budget?(left>=0?'剩余 '+cash(left):'超出 '+cash(-left)):'在设置页设置')+'</small></div>'+(budget?'<div class="budget-track"><i class="'+(left<0?'over':'')+'" style="width:'+Math.min(100,s.total/budget*100)+'%"></i></div>':'')+'</section><section><div class="section-title"><h3>本月消费</h3></div><div class="card">'+homeCosts.map(([kind,label,value])=>'<button class="overview-cost" data-overview-detail="'+kind+'">'+detailLine(label,cash(value)+' ›')+'</button>').join('')+'</div><button id="month-stats" class="outline" style="margin-top:12px;width:100%">打开本月详细统计 ↗</button></section></div><div class="section-title row"><h3>最近的相见</h3><button class="text" id="all-records">全部 '+state.records.length+' 条 ›</button></div>'+state.records.slice(0,5).map(eventCard).join('')+(state.records.length?'':empty('还没有记录，点右上角记下第一场活动'));
 }
 function rankedOptions(records,getKeys,allLabel,labelFor){
@@ -135,7 +250,7 @@ function renderRecords(){
  const scoped=inRange(state.records);
  const typeOpts=rankedOptions(scoped,event=>[event.event_type||'performance'],'全部活动类型',k=>E[k]||k);
  const venueOpts=rankedOptions(scoped,event=>event.venue&&event.venue!=='-'?[event.venue]:[],'全部场地');
- const memberOpts=rankedOptions(scoped,event=>(event.interactions||[]).flatMap(it=>C.kind(it)==='merch'?(Array.isArray(it.merch_member_ids)&&it.merch_member_ids.length?it.merch_member_ids:C.names(it.merch_members).map(n=>C.resolveMember(state,n).id)):C.participantIds(it)),'全部成员',id=>C.memberLabel(C.resolveMember(state,id),state));
+ const memberOpts=rankedOptions(scoped,event=>(event.interactions||[]).flatMap(it=>C.linkedMemberIds?C.linkedMemberIds(it,state):(C.kind(it)==='merch'?(Array.isArray(it.merch_member_ids)&&it.merch_member_ids.length?it.merch_member_ids:C.names(it.merch_members).map(n=>C.resolveMember(state,n).id)):C.participantIds(it))),'全部成员',id=>C.memberLabel(C.resolveMember(state,id),state));
  const organizerOpts=rankedOptions(scoped,event=>[...C.eventOrganizers(event),...(event.interactions||[]).flatMap(it=>C.names(it.merch_organizers))],'全部主办');
  if(eventType&&!typeOpts.some(([k])=>k===eventType))eventType='';
  if(venueFilter&&!venueOpts.some(([k])=>k===venueFilter))venueFilter='';
@@ -155,9 +270,9 @@ function recordResults(){
 function lastBackupTime(){return window.AndroidBridge?(AndroidBridge.lastExportTime?Number(AndroidBridge.lastExportTime()):0):Number(localStorage.getItem('idol-last-export')||0);}
 function backupTimeLabel(){const timestamp=lastBackupTime();return timestamp?'最近完整备份导出 '+new Date(timestamp).toLocaleString('zh-CN'):'';}
 window.onNativeExported=()=>{if(tab==='backup')render();};
-function showFootprintDetail(which,name,city){
- const rows=inRange(state.records).filter(event=>which==='cities'?event.city===name:event.venue===name&&(event.city||'未知城市')===city);let visible=30;
- function paint(){modal(name+' · 足迹详情','<p class="subtle">'+esc(range().label)+' · 按活动日期</p><div class="card">'+detailLine('活动次数',rows.length+' 次')+detailLine('支出合计',cash(C.stats(rows).total))+'</div>'+rows.slice(0,visible).map(eventCard).join('')+(rows.length?'':empty())+(rows.length>visible?'<button id="more-footprint" class="outline">再显示 30 条</button>':''),false,{key:'footprint:'+which+':'+name+':'+(city||''),restore:()=>showFootprintDetail(which,name,city)});bindEvents();on('#more-footprint','click',()=>{visible+=30;paint();});}
+function showFootprintDetail(which,name,city,restoredState){
+ const rows=inRange(state.records).filter(event=>which==='cities'?event.city===name:event.venue===name&&(event.city||'未知城市')===city);let visible=restoredState&&Number(restoredState.visible)>0?Number(restoredState.visible):30;
+ function paint(keepScroll){modal(name+' · 足迹详情','<p class="subtle">'+esc(range().label)+' · 按活动日期</p><div class="card">'+detailLine('活动次数',rows.length+' 次')+detailLine('支出合计',cash(C.stats(rows).total))+'</div>'+rows.slice(0,visible).map(eventCard).join('')+(rows.length?'':empty())+(rows.length>visible?'<button id="more-footprint" class="outline">再显示 30 条</button>':''),false,{key:'footprint:'+which+':'+name+':'+(city||''),snapshot:()=>({visible}),preserveScroll:!!keepScroll,restore:saved=>showFootprintDetail(which,name,city,saved)});bindEvents();on('#more-footprint','click',()=>{visible+=30;paint(true);});}
  paint();
 }
 function uiSvg(body){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+body+'</svg>';}
@@ -181,7 +296,7 @@ function selectStatsSection(section){
 }
 function navigate(value,section){
  if(value==='stats'&&(tab!=='stats'||section)){const target=section||'members';window.IdolPeople.setSection(target);period=target==='overview'?'month':'all';anchor=today();}
- tab=value;render();window.scrollTo(0,0);
+ windowScrollSeq++;tab=value;render();window.scrollTo(0,0);
 }
 function render(){
  applyAppearance();
@@ -194,7 +309,7 @@ function render(){
  else if(tab==='photos'){$('#main').innerHTML=window.IdolPhotos.page(peopleContext());window.IdolPhotos.bindPage(peopleContext());}
  else{const ctx=peopleContext();$('#main').innerHTML=window.IdolPeople.navigation()+periodBar()+window.IdolPeople.render(ctx);window.IdolPeople.bind(ctx);}
  bindPeriod();bindEvents();
- allOn('[data-overview-detail]','click',element=>showOverviewDetail(element.dataset.overviewDetail,state.records.filter(event=>event.date.startsWith(today().slice(0,7))),today().slice(0,7)));
+ allOn('[data-overview-detail]','click',element=>showOverviewDetail(element.dataset.overviewDetail,()=>state.records.filter(event=>event.date.startsWith(today().slice(0,7))),today().slice(0,7)));
  on('#month-stats','click',()=>{period='month';anchor=today();navigate('stats','overview');});
  on('#all-records','click',()=>{period='all';query='';eventType='';venueFilter='';memberFilter='';organizerFilter='';navigate('records');});
  if(tab==='records'){
@@ -207,12 +322,12 @@ function render(){
  if(tab==='backup')bindBackup();
 }
 
-function statsContext(){return{C,state,records:inRange(state.records),range:range(),periodKind:period,anchor,esc,money:cash,onMember:showMember,onGroup:name=>window.IdolPeople.showGroup(peopleContext(),name,'activity'),onOrganizer:name=>window.IdolPeople.showOrganizer(peopleContext(),name),onLocation:(which,name,city)=>showFootprintDetail(which,name,city),onDetail:kind=>showOverviewDetail(kind,inRange(state.records),range().label),onFilter:type=>{eventType=type;query='';venueFilter='';memberFilter='';organizerFilter='';navigate('records');},onPeriod:(p,a)=>{period=p;anchor=a||anchor;render();},onCustom:(s,e)=>{customStart=s;customEnd=e;period='custom';render();},notify:notice};}
+function statsContext(){return{C,state,records:inRange(state.records),range:range(),periodKind:period,anchor,esc,money:cash,onMember:showMember,onGroup:name=>window.IdolPeople.showGroup(peopleContext(),name,'activity'),onOrganizer:name=>window.IdolPeople.showOrganizer(peopleContext(),name),onLocation:(which,name,city)=>showFootprintDetail(which,name,city),onDetail:kind=>showOverviewDetail(kind,()=>inRange(state.records),range().label),onFilter:type=>{eventType=type;query='';venueFilter='';memberFilter='';organizerFilter='';navigate('records');},onPeriod:(p,a)=>{period=p;anchor=a||anchor;render();},onCustom:(s,e)=>{customStart=s;customEnd=e;period='custom';render();},notify:notice};}
 function peopleContext(){
  const ctx=statsContext();
- return Object.assign(ctx,{on,allOn,field,select,textArea,detailLine,modal,closeModal,popModal,fresh:peopleContext,askConfirm,read,empty,persist,historyPicker,bindHistory,rerender:render,onSection:selectStatsSection,onEvent:showEvent,uid,onQuick:quickMember,onEditEvent:editEvent,onEditItem:editItem,onFilterOrganizer:organizer=>{eventType='';query='';venueFilter='';memberFilter='';organizerFilter=organizer;period='all';limit=30;navigate('records');},onRenameOrganizer:(oldName,newName)=>{if(organizerFilter===oldName)organizerFilter=newName;},renderOverview:()=>window.IdolStats.render(ctx),bindOverview:()=>window.IdolStats.bind(ctx),renderFootprints:()=>window.IdolStats.renderFootprints(ctx),bindFootprints:()=>window.IdolStats.bind(ctx)});
+ return Object.assign(ctx,{on,allOn,field,select,textArea,detailLine,modal,closeModal,popModal,hasPrevModal,fresh:peopleContext,askConfirm,read,empty,persist,historyPicker,bindHistory,rerender:render,onSection:selectStatsSection,onEvent:showEvent,uid,onQuick:quickMember,onEditEvent:editEvent,onEditItem:editItem,onFilterOrganizer:organizer=>{eventType='';query='';venueFilter='';memberFilter='';organizerFilter=organizer;period='all';limit=30;navigate('records');},onRenameOrganizer:(oldName,newName)=>{if(organizerFilter===oldName)organizerFilter=newName;},renderOverview:()=>window.IdolStats.render(ctx),bindOverview:()=>window.IdolStats.bind(ctx),renderFootprints:()=>window.IdolStats.renderFootprints(ctx),bindFootprints:()=>window.IdolStats.bind(ctx)});
 }
-function showEvent(id){
+function showEvent(id,opts){
  const e=state.records.find(r=>r.id===id);if(!e)throw new Error('未找到活动');
  const ctx=peopleContext();
  const onlineType=['online_cheki','theme_homework','merch_only'].includes(e.event_type);
@@ -241,10 +356,12 @@ function showEvent(id){
   '<div class="actions"><button id="edit-basics" class="outline">修改活动</button><button id="delete-event" class="danger">删除活动</button></div>'+
   '<div class="section-title row"><h3>消费明细 · '+e.interactions.length+' 条</h3><button id="add-item" class="primary compact">＋ 补记</button></div>'+
   e.interactions.map((it,i)=>{
-   const k=C.kind(it),isGrp=C.isGroupItem(it),ids=C.participantIds(it);
+   const k=C.kind(it),isProd=k==='merch'||k==='special_drink',isGrp=C.isGroupItem(it),ids=C.participantIds(it);
    let heading='';
    if(k==='merch'){
     heading='<strong>'+esc(C.itemName(it))+'</strong>';
+   }else if(k==='special_drink'){
+    heading='<strong><span class="tag warm row-kind-tag">特调</span>'+esc(C.itemName(it))+'</strong>';
    }else if(isGrp){
     const gName=C.itemName(it);
     heading='<button type="button" class="item-target-btn" data-item-group="'+esc(gName)+'">'+window.IdolPeople.avatar(ctx,C.groupProfile(state,gName))+'<span>'+esc(gName)+'</span></button>';
@@ -256,13 +373,13 @@ function showEvent(id){
    }else{
     heading='<strong>'+esc(C.itemName(it))+'</strong>';
    }
-   const benefitText=k==='merch'?'':C.benefitLabel(it,state,e);
-   const kindText=k==='merch'?'周边':(isGrp?(k==='phone'?'团体 · ':/^(?:团体特典|\u56e2\u5207)/.test(benefitText)?'':'团体特典 · '):k==='multi'?'多人特典 · ':'单人 · ')+benefitText,unitText=k==='merch'?' 件':' 张';
+   const benefitText=isProd?'':C.benefitLabel(it,state,e);
+   const kindText=k==='merch'?'周边':k==='special_drink'?'特调':(isGrp?(k==='phone'?'团体 · ':/^(?:团体特典|\u56e2\u5207)/.test(benefitText)?'':'团体特典 · '):k==='multi'?'多人特典 · ':'单人 · ')+benefitText,unitText=k==='merch'?' 件':k==='special_drink'?' 杯':' 张';
    let merchChips='';
-   if(k==='merch'){
-    const mMemIds=Array.isArray(it.merch_member_ids)&&it.merch_member_ids.length?it.merch_member_ids:C.names(it.merch_members).map(n=>C.resolveMember(state,n).id);
+   if(isProd){
+    const mMemIds=C.linkedMemberIds?C.linkedMemberIds(it,state):[];
     const mGrps=C.names(it.affiliated_groups||it.affiliated_group);
-    const mOrgs=C.names(it.merch_organizers);
+    const mOrgs=k==='merch'?C.names(it.merch_organizers):[];
     const chipBtns=[
      ...mMemIds.map(pid=>{const prof=C.resolveMember(state,pid);return '<button type="button" class="organizer-chip" data-item-member="'+esc(pid)+'">'+window.IdolPeople.avatar(ctx,prof,'sm')+'<span>'+esc(prof.name)+'</span></button>';}),
      ...mGrps.map(g=>'<button type="button" class="organizer-chip" data-item-group="'+esc(g)+'">'+window.IdolPeople.avatar(ctx,C.groupProfile(state,g),'sm')+'<span>'+esc(g)+'</span></button>'),
@@ -270,9 +387,9 @@ function showEvent(id){
     ];
     if(chipBtns.length)merchChips='<div class="chips item-merch-chips">'+chipBtns.join('')+'</div>';
    }
-   return '<div class="item-card"><div class="row">'+heading+'<strong class="nowrap">'+cash(C.itemTotal(it))+'</strong></div><div class="item-note">'+esc(kindText)+' · '+C.count(it)+unitText+(identityDescription(it,e)?' · '+esc(identityDescription(it,e)):'')+'</div>'+merchChips+(k!=='merch'&&it.shot_at?'<div class="item-note">拍摄 '+esc(it.shot_at.slice(0,10))+'</div>':'')+(it.note?'<div class="item-note">'+esc(it.note)+'</div>':'')+(it.order_number?'<div class="item-note">订单 / 运单 '+esc(it.order_number)+'</div>':'')+window.IdolPhotos.gallery(ctx,it.attachments,'item-photo-'+i)+'<div class="buttons"><button data-edit-item="'+i+'">修改明细</button><button class="danger" data-delete-item="'+i+'">删除</button></div></div>';
-  }).join('')+(e.interactions.length?'':empty('可以只看演出，也可以稍后补记特典和周边。'));
- modal(e.event_name||'活动详情',html,false,{key:'event:'+id,restore:()=>showEvent(id)});
+   return '<div class="item-card"><div class="row">'+heading+'<strong class="nowrap">'+cash(C.itemTotal(it))+'</strong></div><div class="item-note">'+esc(kindText)+' · '+C.count(it)+unitText+(identityDescription(it,e)?' · '+esc(identityDescription(it,e)):'')+'</div>'+merchChips+(!isProd&&it.shot_at?'<div class="item-note">拍摄 '+esc(it.shot_at.slice(0,10))+'</div>':'')+(it.note?'<div class="item-note">'+esc(it.note)+'</div>':'')+(it.order_number?'<div class="item-note">订单 / 运单 '+esc(it.order_number)+'</div>':'')+window.IdolPhotos.gallery(ctx,it.attachments,'item-photo-'+i)+'<div class="buttons"><button data-edit-item="'+i+'">修改明细</button><button class="danger" data-delete-item="'+i+'">删除</button></div></div>';
+  }).join('')+(e.interactions.length?'':empty('可以只看演出，也可以稍后补记特典、特调和周边。'));
+ modal(e.event_name||'活动详情',html,false,{key:'event:'+id,preserveScroll:!!(opts&&opts.preserveScroll),restore:()=>showEvent(id)});
  allOn('[data-event-organizer]','click',btn=>{const org=orgList[Number(btn.dataset.eventOrganizer)];if(org)window.IdolPeople.showOrganizer(peopleContext(),org);});
  allOn('[data-event-group]','click',btn=>{const grp=perfList[Number(btn.dataset.eventGroup)];if(grp)window.IdolPeople.showGroup(peopleContext(),grp,'activity');});
  allOn('[data-event-city]','click',btn=>showFootprintDetail('cities',btn.dataset.eventCity));
@@ -286,7 +403,7 @@ function showEvent(id){
  on('#add-item','click',()=>editItem(id));
  on('#delete-event','click',()=>{askConfirm({title:'删除活动',message:'删除这场活动及其全部消费明细？可在设置页恢复上一次保存。',okText:'确认删除',danger:true},()=>{const next=C.clone(state);next.records=next.records.filter(r=>r.id!==id);persist(next);if(modalStack.length)popModal(true);else closeModal(true);render();notice('活动已删除');});});
  allOn('[data-edit-item]','click',el=>editItem(id,Number(el.dataset.editItem)));
- allOn('[data-delete-item]','click',el=>{askConfirm({title:'删除消费明细',message:'确认删除这条消费明细？',okText:'确认删除',danger:true},()=>{const n=C.clone(e);n.interactions.splice(Number(el.dataset.deleteItem),1);commitEvent(n);showEvent(id);});});
+ allOn('[data-delete-item]','click',el=>{askConfirm({title:'删除消费明细',message:'确认删除这条消费明细？',okText:'确认删除',danger:true},()=>{const n=C.clone(e);n.interactions.splice(Number(el.dataset.deleteItem),1);commitEvent(n);showEvent(id,{preserveScroll:true});});});
 }
 // History choices stay in the document flow; input fields never open WebView datalist popups.
 function historyPicker(id,summaryText){return '<details class="history-picker" id="'+id+'-picker"><summary id="'+id+'-summary">'+(summaryText||'从历史记录选择')+'</summary><input id="'+id+'-search" type="text" autocomplete="off" placeholder="搜索历史名称或拼音" aria-label="搜索历史名称"><div class="history-options" id="'+id+'"></div></details>';}
@@ -377,7 +494,7 @@ function editEvent(id,quickMemberId){
   $('#online-type-notice').classList.toggle('hidden',!online);
   const nameLabel=$('#event-name-wrap .field>span');if(nameLabel)nameLabel.textContent=merch?'购买名称 / 订单说明':'活动名称';
   const saveBtn=$('#save-event');if(saveBtn)saveBtn.textContent=old?'保存修改':(merch?'保存并添加周边':'保存活动，继续补记');
-  $('#event-type-hint').textContent=merch?'周边通常线上购买（无城市、场地、门票及参演团体），保存后可直接一次录入多种周边并关联成员、团体或事务所。':online?'该类型为线上购买，无需填写城市、场地、门票与 Drink 代。':'保存活动后可继续补记拍切、宿题/主题或周边。';
+  $('#event-type-hint').textContent=merch?'周边通常线上购买（无城市、场地、门票及参演团体），保存后可直接一次录入多种周边并关联成员、团体或事务所。':online?'该类型为线上购买，无需填写城市、场地、门票与 Drink 代。':'保存活动后可继续补记拍切、宿题/主题、特调或周边。';
   if(!online)refreshVenues();
  }
  on('#e-city','input',suggestions);
@@ -428,15 +545,16 @@ function editItem(eventId,index,selectedMember,overrideKind){
  const item=old?C.clone(old):{id:uid(),type:'cheki',cheki_type:'individual',benefit_format:original.event_type==='theme_homework'?'homework':original.event_type==='online_cheki'?'online':'cheki',tickets:1,note:'',created_at:new Date().toISOString()};
  if(phoneMode&&!old){item.type='phone';item.cheki_type='individual';item.price_per_ticket=0;item.total_cost=0;}
  if((merchMode||(!phoneMode&&original.event_type==='merch_only'))&&!old){item.type='merch';item.quantity=1;}
- if(selectedMember&&!old){const profile=C.resolveMember(state,selectedMember);item.member=profile.name;item.member_id=profile.id;if(item.type==='merch'){item.merch_members=[profile.name];item.merch_member_ids=[profile.id];}}
- const initialKind=C.kind(item),initialPrice=initialKind==='merch'?item.price:item.price_per_ticket;
- let phoneTarget=old&&C.isGroupItem(item)?'group':'member',phoneTargetManual=false;
+ let prefillMemberLabel='';
+ if(selectedMember&&!old){const profile=C.resolveMember(state,selectedMember);prefillMemberLabel=C.memberLabel(profile,state);item.member=profile.name;item.member_id=profile.id;if(item.type==='merch'){item.merch_members=[profile.name];item.merch_member_ids=[profile.id];}}
+ const initialKind=C.kind(item),initialPrice=(initialKind==='merch'||initialKind==='special_drink')?item.price:item.price_per_ticket;
+ let phoneTarget=old&&C.isGroupItem(item)?'group':'member',phoneTargetManual=false,prevKind=initialKind;
  const initialName=initialKind==='multi'?C.participantIds(item).map(id=>C.memberLabel(C.resolveMember(state,id),state)).join('，'):(initialKind==='individual'||(initialKind==='phone'&&phoneTarget==='member'))&&item.member?C.memberLabel(C.resolveMember(state,item.member_id||item.member),state):C.itemName(item)==='未命名'?'':C.itemName(item);
  const eventOptions=Object.fromEntries([['','不绑定具体活动'],...state.records.filter(ev=>!ev.standalone_phone&&!ev.standalone_merch).map(ev=>[ev.id,ev.date+' · '+ev.event_name])]);
  modal(phoneMode?(old?'修改手机合影':'补记手机合影'):(merchMode&&!eventId)?'补记周边购买':(old?'修改消费明细':'补记消费明细'),
   ((!eventId)?'':'<div class="notice">'+esc(original.date+' · '+original.event_name)+'</div>')+
-  (phoneMode?'<input id="i-kind" type="hidden" value="phone">':select('消费类别','i-kind',{individual:'单人特典',multi:'多人特典',group:'团体特典',merch:'周边商品',phone:'手机合影'},initialKind))+
-  '<label class="field"><span id="i-name-label">'+(initialKind==='phone'?'成员 / 团体':initialKind==='merch'?'周边商品名称':'成员 / 团体名称')+'</span><input id="i-name" type="text" value="'+esc(initialName)+'" autocomplete="off" maxlength="1000"></label>'+
+  (phoneMode?'<input id="i-kind" type="hidden" value="phone">':select('消费类别','i-kind',{individual:'单人特典',multi:'多人特典',group:'团体特典',merch:'周边商品',special_drink:'特调',phone:'手机合影'},initialKind))+
+  '<label class="field"><span id="i-name-label">'+(initialKind==='phone'?'成员 / 团体':initialKind==='merch'?'周边商品名称':initialKind==='special_drink'?'特调名称（选填，默认“特调”）':'成员 / 团体名称')+'</span><input id="i-name" type="text" value="'+esc(initialName)+'" autocomplete="off" maxlength="1000"></label>'+
   '<div id="phone-target-row" class="chips"><button type="button" data-phone-target="member">按成员</button><button type="button" data-phone-target="group">按团体</button></div>'+
   '<p id="multi-hint" class="subtle">多人特典请填写所有成员，使用逗号分隔，至少两位。实付单价填写单张特典的实付金额。</p>'+historyPicker('names',initialKind==='phone'?'选择成员或团体':'从历史记录选择')+
   '<div id="phone-event-link">'+field('合影日期','i-phone-date',(item.shot_at||original.date).slice(0,10),'date')+select('绑定活动（选填）','i-phone-event',eventOptions,original.standalone_phone?'':original.id)+'</div>'+
@@ -444,15 +562,15 @@ function editItem(eventId,index,selectedMember,overrideKind){
   '<div id="form-field">'+select('特典形式','i-form',C.benefitTypes(state),C.form(item,original.event_type,original))+'</div>'+
   '<div id="benefit-attributes" class="form-grid">'+select('尺寸','i-size',{'':'未指定',3:'3寸',5:'5寸',other:'其它尺寸'},item.photo_size||'')+select('签名','i-signature',{'':'未指定',signed:'有签',unsigned:'无签'},item.signature||(item.benefit_format==='signed'?'signed':item.benefit_format==='unsigned'?'unsigned':''))+'</div>'+
   '<div id="item-identities"></div>'+
-  '<div id="merch-targets" class="hidden">'+field('关联成员，多个用逗号分隔（选填）','merch-members',(item.merch_member_ids?item.merch_member_ids.map(id=>C.memberLabel(C.resolveMember(state,id),state)):C.names(item.merch_members)).join('，'),'text','autocomplete="off"')+historyPicker('merch-member-history','从历史成员选择')+'</div>'+
+  '<div id="merch-targets" class="hidden"><label class="field"><span id="merch-members-label">关联成员，多个用逗号分隔（选填）</span><input id="merch-members" type="text" value="'+esc((item.merch_member_ids?item.merch_member_ids.map(id=>C.memberLabel(C.resolveMember(state,id),state)):C.names(item.merch_members)).join('，'))+'" autocomplete="off"></label>'+historyPicker('merch-member-history','从历史成员选择')+'</div>'+
   '<div id="item-group-field"><label class="field"><span id="item-group-label">所属团体，多个用逗号分隔（选填）</span><input id="i-group" type="text" value="'+esc(C.names(item.affiliated_groups||item.affiliated_group).join('，'))+'" autocomplete="off"></label>'+historyPicker('item-groups')+'</div>'+
   '<div id="merch-org-field" class="hidden">'+field('关联事务所，多个用逗号分隔（选填）','merch-organizers',C.names(item.merch_organizers).join('，'),'text','autocomplete="off"')+historyPicker('merch-org-history','从历史事务所选择')+'</div>'+
   '<div id="i-shot-field">'+field('拍摄日期（选填，未填采用活动日期）','i-shot',(item.shot_at||'').slice(0,10),'date')+'</div>'+
-  '<div class="form-grid">'+field('实付单价（元）','i-price',initialPrice==null?'':C.money(C.cents(initialPrice)),'text','inputmode="decimal"')+field('数量（张 / 件）','i-qty',C.count(item),'text','inputmode="numeric"')+'</div><div id="price-options" class="chips"></div>'+
+  '<div class="form-grid">'+field('实付单价（元）','i-price',initialPrice==null?'':C.money(C.cents(initialPrice)),'text','inputmode="decimal"')+'<label class="field"><span id="i-qty-label">数量（张 / 件）</span><input id="i-qty" type="text" value="'+esc(C.count(item))+'" inputmode="numeric"></label></div><div id="price-options" class="chips"></div>'+
   (!old?'<div id="merch-extra-panel" class="hidden"><div id="merch-extra-rows"></div><button type="button" id="add-merch-line" class="outline compact" style="margin:6px 0 12px">＋ 再加一种周边商品</button></div>':'')+
   textArea('备注','i-note',item.note||'')+field('订单号（选填）','i-order',item.order_number||'')+
   '<div id="item-photos"></div><div id="form-error" class="error"></div><div class="actions"><button id="back-event" class="outline">'+(eventId?'返回活动':'取消')+'</button><button id="save-item" class="primary">保存明细</button></div>',true);
- const photos=window.IdolPhotos.editor(peopleContext(),'item-photos',item.attachments,{allowVideo:initialKind==='phone'});
+ const photos=window.IdolPhotos.editor(peopleContext(),'item-photos',item.attachments,{allowVideo:initialKind==='phone'||initialKind==='special_drink'});
  let pricingChanged=false,pickedKind='',extraMerch=[];
  const identities=identityEditor('item-identities',original,item);
  const appendChoice=(id,selected,previous)=>{$('#'+id).value=C.names([].concat(C.names(previous),[selected])).join('，');};
@@ -475,6 +593,7 @@ function editItem(eventId,index,selectedMember,overrideKind){
    return C.memberCatalog(state).filter(profile=>!profile.archived).map(profile=>({value:C.memberLabel(profile,state),label:'成员 · '+C.memberLabel(profile,state),search:[profile.name,...(profile.aliases||[]),...(profile.groups||[])].join(' '),kind:'member'}));
   }
   if(kind==='individual'||kind==='multi')return C.memberCatalog(state).filter(profile=>!profile.archived).map(profile=>C.memberLabel(profile,state));
+  if(kind==='special_drink')return C.frequent(state.records,'special_drink_name',{eventType:original.event_type,limit:Number.MAX_SAFE_INTEGER});
   return kind==='merch'?C.frequent(state.records,'item_name',{eventType:original.event_type,limit:Number.MAX_SAFE_INTEGER}):C.groupCatalog(state);
  },(selected,previous,chosen)=>{
   if(read('i-kind')==='multi')$('#i-name').value=C.names([].concat(C.names(previous),[selected])).join('，');
@@ -493,28 +612,30 @@ function editItem(eventId,index,selectedMember,overrideKind){
  }
  function markPricing(){pricingChanged=true;}
  function recommendations(){
-  const kind=read('i-kind');
-  if(photos&&photos.setAllowVideo)photos.setAllowVideo(kind==='phone');
+  const kind=read('i-kind'),isMerch=kind==='merch',isDrink=kind==='special_drink',isProd=isMerch||isDrink;
+  if(photos&&photos.setAllowVideo)photos.setAllowVideo(kind==='phone'||isDrink);
   syncPhoneTarget();
-  $('#i-name-label').textContent=kind==='phone'?'成员 / 团体':kind==='merch'?'周边商品名称':'成员 / 团体名称';
-  $('#i-name').placeholder=kind==='phone'?(phoneTarget==='group'?'输入或选择团体名称':'输入或选择成员姓名'):kind==='merch'?'输入商品名称，如 立牌 / 生写':'';
-  $('#names-summary').textContent=kind==='phone'?(phoneTarget==='group'?'选择团体':'选择成员'):'从历史记录选择';
+  $('#i-name-label').textContent=kind==='phone'?'成员 / 团体':isMerch?'周边商品名称':isDrink?'特调名称（选填，默认“特调”）':'成员 / 团体名称';
+  $('#i-name').placeholder=kind==='phone'?(phoneTarget==='group'?'输入或选择团体名称':'输入或选择成员姓名'):isMerch?'输入商品名称，如 立牌 / 生写':isDrink?'如 草莓特调 / 樱花莫吉托（留空默认“特调”）':'';
+  $('#names-summary').textContent=kind==='phone'?(phoneTarget==='group'?'选择团体':'选择成员'):isDrink?'从历史特调名称选择':'从历史记录选择';
   $('#phone-target-row').classList.toggle('hidden',kind!=='phone');
-  $('#form-field').classList.toggle('hidden',(kind==='merch'||kind==='phone'));
+  $('#form-field').classList.toggle('hidden',(isProd||kind==='phone'));
   $('#phone-event-link').classList.toggle('hidden',kind!=='phone');
-  $('#merch-event-link').classList.toggle('hidden',kind!=='merch');
-  $('#merch-targets').classList.toggle('hidden',kind!=='merch');
-  $('#merch-org-field').classList.toggle('hidden',kind!=='merch');
-  if($('#merch-extra-panel'))$('#merch-extra-panel').classList.toggle('hidden',kind!=='merch');
-  $('#benefit-attributes').classList.toggle('hidden',kind==='merch'||kind==='phone');
-  $('#item-group-field').classList.toggle('hidden',kind!=='merch');
-  if($('#item-group-label'))$('#item-group-label').textContent='关联团体，多个用逗号分隔（选填）';
-  $('#i-shot-field').classList.toggle('hidden',kind==='phone'||kind==='merch');
+  $('#merch-event-link').classList.toggle('hidden',!isMerch);
+  $('#merch-targets').classList.toggle('hidden',!isProd);
+  $('#merch-org-field').classList.toggle('hidden',!isMerch);
+  if($('#merch-extra-panel'))$('#merch-extra-panel').classList.toggle('hidden',!isMerch);
+  $('#benefit-attributes').classList.toggle('hidden',isProd||kind==='phone');
+  $('#item-group-field').classList.toggle('hidden',!isProd);
+  if($('#merch-members-label'))$('#merch-members-label').textContent=isDrink?'绑定成员，多个用逗号分隔（成员或团体至少填一项）':'关联成员，多个用逗号分隔（选填）';
+  if($('#item-group-label'))$('#item-group-label').textContent=isDrink?'绑定团体，多个用逗号分隔（成员或团体至少填一项）':'关联团体，多个用逗号分隔（选填）';
+  if($('#i-qty-label'))$('#i-qty-label').textContent=isDrink?'数量（杯）':isMerch?'数量（件）':'数量（张）';
+  $('#i-shot-field').classList.toggle('hidden',kind==='phone'||isProd);
   let options=[];
   try{
    identities.refresh((kind==='individual'||(kind==='phone'&&phoneTarget==='member'))?[read('i-name')].filter(Boolean):kind==='multi'?C.names(read('i-name')):[]);
    const historyTarget=kind==='individual'&&read('i-name')?C.resolveMember(state,read('i-name')).id:kind==='multi'?C.names(read('i-name')).map(name=>C.resolveMember(state,name).id).join('，'):read('i-name');
-   options=C.prices(state.records,historyTarget,kind,read('i-form'),original.event_type,5,kind==='merch'?null:{size:read('i-size'),signature:read('i-signature'),themed:read('i-form')==='theme'});
+   options=C.prices(state.records,historyTarget,kind,read('i-form'),original.event_type,5,isProd?null:{size:read('i-size'),signature:read('i-signature'),themed:read('i-form')==='theme'});
    if(kind==='individual'&&(!old||pricingChanged)){
     const person=kind==='individual'&&read('i-name')?C.resolveMember(state,read('i-name')):null,roles=identities.collect();
     const preset=C.presetPrice(state,{member:person&&person.id,group:roles[0]&&roles[0].group||read('i-group'),format:read('i-form'),size:read('i-size'),signature:read('i-signature'),themed:read('i-form')==='theme'});
@@ -523,12 +644,31 @@ function editItem(eventId,index,selectedMember,overrideKind){
   }catch(_){identities.refresh([]);}
   $('#multi-hint').classList.toggle('hidden',kind!=='multi');
   refreshNames();
-  $('#price-options').innerHTML=options.length?'<small style="width:100%">同对象、同形式的历史单价</small>'+options.map(price=>'<button data-price="'+price+'">'+cash(C.cents(price))+'</button>').join(''):(kind==='phone'?'':'<small>没有匹配的历史单价，请按实际填写。</small>');
+  $('#price-options').innerHTML=options.length?'<small style="width:100%">'+(isDrink&&!read('i-name')?'历史特调单价':'同对象、同形式的历史单价')+'</small>'+options.map(price=>'<button data-price="'+price+'">'+cash(C.cents(price))+'</button>').join(''):(kind==='phone'?'':'<small>没有匹配的历史单价，请按实际填写。</small>');
   allOn('[data-price]','click',element=>{$('#i-price').value=element.dataset.price;markPricing();});
  }
  function contextChanged(){pricingChanged=true;$('#i-price').value='';recommendations();if(read('i-kind')==='phone'){$('#i-price').value='0.00';markPricing();}}
  allOn('[data-phone-target]','click',btn=>{const nextTarget=btn.dataset.phoneTarget;if(pickedKind&&pickedKind!==nextTarget){$('#i-name').value='';pickedKind='';}phoneTarget=nextTarget;phoneTargetManual=true;if($('#names-search'))$('#names-search').value='';recommendations();});
- on('#i-kind','change',contextChanged);
+ on('#i-kind','change',()=>{
+  const nextKind=read('i-kind'),wasProd=prevKind==='merch'||prevKind==='special_drink',isProd=nextKind==='merch'||nextKind==='special_drink';
+  if(!old&&!wasProd&&isProd){
+   const curTarget=read('i-name');
+   if(!read('merch-members')&&curTarget&&prevKind!=='group'){
+    try{
+     const labels=C.names(curTarget).map(n=>C.memberLabel(C.resolveMember(state,n),state));
+     if(labels.length)$('#merch-members').value=labels.join('，');
+    }catch(_){}
+   }else if(!read('merch-members')&&prefillMemberLabel){
+    $('#merch-members').value=prefillMemberLabel;
+   }
+   if(!read('i-group')&&curTarget&&prevKind==='group')$('#i-group').value=curTarget;
+   $('#i-name').value='';
+  }else if(!old&&wasProd&&!isProd&&!read('i-name')&&prefillMemberLabel&&nextKind!=='group'){
+   $('#i-name').value=prefillMemberLabel;
+  }
+  prevKind=nextKind;
+  contextChanged();
+ });
  on('#i-name','input',event=>{if(!event.isComposing){pickedKind='';phoneTargetManual=false;contextChanged();}});
  on('#i-name','compositionend',()=>{pickedKind='';phoneTargetManual=false;contextChanged();});
  on('#i-form','change',()=>{const format=read('i-form');if(format==='signed'||format==='unsigned')$('#i-signature').value=format;contextChanged();});
@@ -538,7 +678,7 @@ function editItem(eventId,index,selectedMember,overrideKind){
  on('#i-phone-event','change',()=>{const evId=read('i-phone-event');const ev=evId&&state.records.find(r=>r.id===evId);if(ev&&$('#i-phone-date'))$('#i-phone-date').value=ev.date;});
  on('#merch-event','change',()=>{const evId=read('merch-event');const ev=evId&&state.records.find(r=>r.id===evId);if(ev&&$('#merch-date'))$('#merch-date').value=ev.date;});
  recommendations();
- on('#back-event','click',()=>{if(!eventId)closeModal(false);else askConfirm({title:'放弃本条修改？',message:'放弃本条尚未保存的修改，返回活动详情？',okText:'放弃并返回',cancelText:'继续编辑',danger:true},()=>showEvent(eventId));});
+ on('#back-event','click',()=>{if(!eventId)closeModal(false);else askConfirm({title:'放弃本条修改？',message:'放弃本条尚未保存的修改，返回活动详情？',okText:'放弃并返回',cancelText:'继续编辑',danger:true},()=>{if(hasPrevModal('event:'+eventId))popModal(true);else showEvent(eventId);});});
  let savingItem=false;
  function saveItem(){
   if(savingItem)return;
@@ -546,31 +686,35 @@ function editItem(eventId,index,selectedMember,overrideKind){
   try{
   const before=C.clone(state);
   const kind=read('i-kind'),target=read('i-name');
-  if(!target)throw new Error(kind==='phone'?'请填写成员或团体':kind==='merch'?'请填写周边商品名称':'请填写成员或团体名称');
+  if(!target&&kind!=='special_drink')throw new Error(kind==='phone'?'请填写成员或团体':kind==='merch'?'请填写周边商品名称':'请填写成员或团体名称');
   const count=C.quantity(read('i-qty'));
   const keepOldPrice=!pricingChanged&&old&&(initialPrice==null&&read('i-price')===''||initialPrice!=null&&read('i-price')===C.money(C.cents(initialPrice)));
   const unit=read('i-price')===''&&old&&initialPrice==null&&!pricingChanged?null:C.amount(C.cents(read('i-price')));
   const total=keepOldPrice?C.amount(C.itemTotal(old)):C.amount(C.cents(read('i-price'))*count);
   let extraMerchItems=[];
-  if(kind==='merch'){
-   syncExtraMerch();
-   item.type='merch';item.item_name=target;item.quantity=count;
-   if(unit!=null)item.price=unit;
+  if(kind==='merch'||kind==='special_drink'){
+   const isDrink=kind==='special_drink';
    const mProfiles=C.names(read('merch-members')).map(n=>C.resolveMember(state,n));
    const mGroups=C.names(read('i-group'));
-   const mOrgs=C.names(read('merch-organizers'));
+   if(isDrink&&!mProfiles.length&&!mGroups.length)throw new Error('特调需至少绑定一位成员或一个团体');
+   item.type=isDrink?'special_drink':'merch';item.item_name=isDrink?(target||'特调'):target;item.quantity=count;
+   if(unit!=null)item.price=unit;
+   const mOrgs=isDrink?[]:C.names(read('merch-organizers'));
    if(mProfiles.length){item.merch_members=mProfiles.map(p=>p.name);item.merch_member_ids=mProfiles.map(p=>p.id);}else{delete item.merch_members;delete item.merch_member_ids;}
    if(mOrgs.length)item.merch_organizers=mOrgs;else delete item.merch_organizers;
    for(const key of ['cheki_type','member','member_id','members','member_ids','group_name','tickets','price_per_ticket','benefit_format','benefit_label','shot_at','photo_size','signature','is_theme'])delete item[key];
-   for(let idx=0;idx<extraMerch.length;idx++){
-    const sub=extraMerch[idx],subName=(sub.name||'').trim();
-    if(!subName&&!(sub.price||'').trim())continue;
-    if(!subName)throw new Error('请填写第 '+(idx+2)+' 件周边的商品名称');
-    const subQty=C.quantity(sub.qty||'1'),subUnit=C.amount(C.cents(sub.price||'0'));
-    const subObj={id:uid(),type:'merch',item_name:subName,quantity:subQty,price:subUnit,total_cost:C.amount(C.cents(sub.price||'0')*subQty),affiliated_groups:mGroups,affiliated_group:mGroups.join('，'),note:read('i-note'),order_number:read('i-order'),created_at:new Date().toISOString()};
-    if(mProfiles.length){subObj.merch_members=[...item.merch_members];subObj.merch_member_ids=[...item.merch_member_ids];}
-    if(mOrgs.length)subObj.merch_organizers=[...mOrgs];
-    extraMerchItems.push(subObj);
+   if(!isDrink){
+    syncExtraMerch();
+    for(let idx=0;idx<extraMerch.length;idx++){
+     const sub=extraMerch[idx],subName=(sub.name||'').trim();
+     if(!subName&&!(sub.price||'').trim())continue;
+     if(!subName)throw new Error('请填写第 '+(idx+2)+' 件周边的商品名称');
+     const subQty=C.quantity(sub.qty||'1'),subUnit=C.amount(C.cents(sub.price||'0'));
+     const subObj={id:uid(),type:'merch',item_name:subName,quantity:subQty,price:subUnit,total_cost:C.amount(C.cents(sub.price||'0')*subQty),affiliated_groups:mGroups,affiliated_group:mGroups.join('，'),note:read('i-note'),order_number:read('i-order'),created_at:new Date().toISOString()};
+     if(mProfiles.length){subObj.merch_members=[...item.merch_members];subObj.merch_member_ids=[...item.merch_member_ids];}
+     if(mOrgs.length)subObj.merch_organizers=[...mOrgs];
+     extraMerchItems.push(subObj);
+    }
    }
   }else{
    item.type=kind==='phone'?'phone':'cheki';item.cheki_type=kind==='phone'?(phoneTarget==='group'?'group':'individual'):kind;item.tickets=count;
@@ -594,7 +738,7 @@ function editItem(eventId,index,selectedMember,overrideKind){
    else{item.affiliated_groups=C.names(read('i-group'));item.affiliated_group=item.affiliated_groups.join('，');}
   }
   const allNewItems=[item,...extraMerchItems];
-  if(kind!=='phone'&&allNewItems.some(entry=>(entry.attachments||[]).some(a=>a.media_type==='video'||/\.(?:mp4|webm|mov|mkv|3gp|m4v)(?:$|\?)/i.test(a.data)||/^data:video\//i.test(a.data))))throw new Error('仅手机合影支持保存视频，请先移除视频或将消费类别改为手机合影');
+  if(kind!=='phone'&&kind!=='special_drink'&&allNewItems.some(entry=>(entry.attachments||[]).some(a=>a.media_type==='video'||/\.(?:mp4|webm|mov|mkv|3gp|m4v)(?:$|\?)/i.test(a.data)||/^data:video\//i.test(a.data))))throw new Error('仅手机合影与特调支持保存视频，请先移除视频或切换消费类别');
   if(index==null)next.interactions.push(...allNewItems);else next.interactions[index]=item;
   let destinationId=original.id,standalonePhoneSaved=false;
   if(kind==='phone'||kind==='merch'){
@@ -623,7 +767,7 @@ function editItem(eventId,index,selectedMember,overrideKind){
   showEvent(destinationId);
   $('#modal-body').insertAdjacentHTML('afterbegin','<button id="undo-last-item" class="text">撤销刚才的保存</button>');
   on('#undo-last-item','click',()=>{if(JSON.stringify(state)!==expected)throw new Error('后续数据已更新，可通过设置页恢复上一份状态');persist(before);render();if(eventId&&state.records.some(event=>event.id===eventId))showEvent(eventId);else closeModal(true);notice('刚才的明细保存已撤销');});
-  notice(standalonePhoneSaved?'手机合影已保存':kind==='merch'?'已保存 '+allNewItems.length+' 项周边':'明细已保存，归入原活动');
+  notice(standalonePhoneSaved?'手机合影已保存':kind==='merch'?'已保存 '+allNewItems.length+' 项周边':kind==='special_drink'?'特调已保存，归入原活动':'明细已保存，归入原活动');
   }catch(err){savingItem=false;throw err;}
  }
  on('#save-item','click',saveItem);

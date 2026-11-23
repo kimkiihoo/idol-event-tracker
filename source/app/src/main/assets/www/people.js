@@ -58,15 +58,54 @@
     return ctx.C.resolveMember(ctx.state,name);
   }
 
+  function mediaBadgeButton(ctx, attachments, eventId, itemIndex) {
+    if (!attachments || !attachments.length) return '';
+    const isVid = a => !!(root.IdolPhotos && typeof root.IdolPhotos.isVideo === 'function' && root.IdolPhotos.isVideo(a));
+    const vidCount = attachments.filter(isVid).length;
+    const imgCount = attachments.length - vidCount;
+    const mediaKind = vidCount && imgCount ? 'mixed' : vidCount ? 'video' : 'image';
+    const imgSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5" fill="currentColor" stroke="none"/><path d="M21 15.5l-4.8-4.8a1.2 1.2 0 0 0-1.7 0L6.5 18.5"/></svg>';
+    const vidSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><polygon points="10,9.2 16,12 10,14.8" fill="currentColor" stroke="none"/></svg>';
+    const iconHtml = mediaKind === 'mixed'
+      ? '<span class="media-badge-icons">' + imgSvg + vidSvg + '</span>'
+      : (mediaKind === 'video' ? vidSvg : imgSvg);
+    const labelText = attachments.length > 1 ? String(attachments.length) : (vidCount ? '视频' : '照片');
+    const ariaText = mediaKind === 'video' ? '查看视频' : mediaKind === 'mixed' ? '查看照片与视频' : '查看照片';
+    return '<button type="button" class="media-jump-btn media-kind-' + mediaKind + '" data-row-media-event="' + ctx.esc(eventId) + '" data-row-media-item="' + itemIndex + '" data-media-kind="' + mediaKind + '" aria-label="' + ariaText + '">' + iconHtml + '<span>' + ctx.esc(labelText) + '</span></button>';
+  }
+
   function rowCard(ctx, row) {
     const C = ctx.C;
+    const kind = C.kind(row.item);
+    const isProd = kind === 'merch' || kind === 'special_drink';
+    const itemTitle = C.itemName(row.item);
+    const mediaBtn = mediaBadgeButton(ctx, row.item.attachments, row.event.id, row.itemIndex == null ? -1 : row.itemIndex);
+    const headRow = '<div class="row"><small>' + ctx.esc((row.date || '').slice(0, 10)) + '</small><strong>' + ctx.money(C.itemTotal(row.item)) + '</strong></div>';
+    if (isProd) {
+      const mIds = typeof C.linkedMemberIds === 'function' ? C.linkedMemberIds(row.item, ctx.state) : [];
+      const grpList = row.groups || (typeof C.itemGroups === 'function' ? C.itemGroups(row.item, ctx.state, row.event) : []);
+      const faces = mIds.length
+        ? mIds.map(id => avatar(ctx, profileFor(ctx, id))).join('')
+        : grpList.slice(0, 3).map(g => avatar(ctx, C.groupProfile(ctx.state, g))).join('');
+      const isDrink = kind === 'special_drink';
+      const typeTag = '<span class="tag ' + (isDrink ? 'warm' : 'gray') + ' row-kind-tag">' + (isDrink ? '特调' : '周边') + '</span>';
+      const unit = isDrink ? '杯' : '件';
+      const memberNames = mIds.length ? ' · ' + mIds.map(id => profileFor(ctx, id).name).join(' / ') : '';
+      return '<div class="interaction-card interaction-card-shell" data-interaction-event="' + ctx.esc(row.event.id) + '" role="button" tabindex="0">' +
+        headRow +
+        '<div class="interaction-card-lower"><div class="interaction-card-body">' +
+        '<div class="interaction-target">' + (faces ? '<div class="avatar-stack">' + faces + '</div>' : '') + '<strong>' + typeTag + ctx.esc(itemTitle) + '</strong></div>' +
+        '<p>' + (isDrink ? '特调' : '周边') + ' · ' + C.count(row.item) + ' ' + unit + ctx.esc(memberNames) + '</p>' +
+        '<p>' + ctx.esc(row.event.event_name || '未命名活动') + '</p>' +
+        (grpList.length ? '<p>' + ctx.esc(grpList.join(' / ')) + '</p>' : '') +
+        (row.item.note ? '<p>' + ctx.esc(row.item.note) + '</p>' : '') +
+        '</div>' + mediaBtn + '</div></div>';
+    }
     const isGroup = C.isGroupItem(row.item);
     const participants = C.participantIds(row.item);
-    const itemTitle = C.itemName(row.item);
     const faces = isGroup
       ? avatar(ctx, C.groupProfile(ctx.state, itemTitle))
       : participants.map(name => avatar(ctx, profileFor(ctx, name))).join('');
-    const kind = C.kind(row.item);
     const benefitText = C.benefitLabel(row.item, ctx.state, row.event);
     const prefix = kind === 'multi'
       ? '多人特典 · '
@@ -74,11 +113,42 @@
         ? (kind === 'phone' ? '团体 · ' : (/^(?:团体特典|\u56e2\u5207)/.test(benefitText) ? '' : '团体特典 · '))
         : '';
     const extraGroups = isGroup ? row.groups.filter(g => g !== itemTitle) : row.groups;
-    return '<button class="interaction-card" data-interaction-event="' + ctx.esc(row.event.id) + '"><div class="row"><small>' + ctx.esc((row.date || '').slice(0, 10)) + '</small><strong>' + ctx.money(C.itemTotal(row.item)) + '</strong></div><div class="interaction-target">' + (faces ? '<div class="avatar-stack">' + faces + '</div>' : '') + '<strong>' + ctx.esc(itemTitle) + '</strong></div><p>' + ctx.esc(prefix + benefitText) + ' · ' + C.count(row.item) + ' 张</p><p>' + ctx.esc(row.event.event_name || '未命名活动') + '</p>' + (extraGroups.length ? '<p>' + ctx.esc(extraGroups.join(' / ')) + '</p>' : '') + (row.item.note ? '<p>' + ctx.esc(row.item.note) + '</p>' : '') + '</button>';
+    return '<div class="interaction-card interaction-card-shell" data-interaction-event="' + ctx.esc(row.event.id) + '" role="button" tabindex="0">' +
+      headRow +
+      '<div class="interaction-card-lower"><div class="interaction-card-body">' +
+      '<div class="interaction-target">' + (faces ? '<div class="avatar-stack">' + faces + '</div>' : '') + '<strong>' + ctx.esc(itemTitle) + '</strong></div>' +
+      '<p>' + ctx.esc(prefix + benefitText) + ' · ' + C.count(row.item) + ' 张</p>' +
+      '<p>' + ctx.esc(row.event.event_name || '未命名活动') + '</p>' +
+      (extraGroups.length ? '<p>' + ctx.esc(extraGroups.join(' / ')) + '</p>' : '') +
+      (row.item.note ? '<p>' + ctx.esc(row.item.note) + '</p>' : '') +
+      '</div>' + mediaBtn + '</div></div>';
+  }
+
+  function bindCardTrigger(ctx, selector, onOpen) {
+    ctx.allOn(selector, 'click', (element, event) => {
+      if (event && event.target && typeof event.target.closest === 'function' && event.target.closest('[data-row-media-event]')) return;
+      onOpen(element);
+    });
+    ctx.allOn(selector, 'keydown', (element, event) => {
+      if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
+      if (event.target && typeof event.target.closest === 'function' && event.target.closest('[data-row-media-event]')) return;
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      onOpen(element);
+    });
+  }
+
+  function bindMediaBadges(ctx) {
+    ctx.allOn('[data-row-media-event]', 'click', (element, event) => {
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      if (root.IdolPhotos && typeof root.IdolPhotos.openItemMedia === 'function') {
+        root.IdolPhotos.openItemMedia(ctx.fresh ? ctx.fresh() : ctx, element.dataset.rowMediaEvent, Number(element.dataset.rowMediaItem));
+      }
+    });
   }
 
   function bindRows(ctx) {
-    ctx.allOn('[data-interaction-event]', 'click', element => ctx.onEvent(element.dataset.interactionEvent));
+    bindCardTrigger(ctx, '[data-interaction-event]', element => ctx.onEvent(element.dataset.interactionEvent));
+    bindMediaBadges(ctx);
   }
 
   function render(ctx) {
@@ -156,9 +226,10 @@
     }
     const results=()=>{
       const groups=ctx.C.groupCatalog(ctx.state).filter(name=>ctx.C.search({name},view.query,root.IdolPinyin)).map(name=>{
-        const rows=ctx.C.interactionRows(ctx.state,{group:name,start:ctx.range.start,end:ctx.range.end});
+        const rows=ctx.C.interactionRows(ctx.state,{group:name,start:ctx.range.start,end:ctx.range.end,includeExtras:true});
         const events=ctx.C.filterRecords(ctx.state.records,{start:ctx.range.start,end:ctx.range.end}).filter(event=>ctx.C.names(event.performing_groups).includes(name));
-        return {name, count:rows.length, cost:rows.reduce((sum,row)=>sum+ctx.C.itemTotal(row.item),0), events:events.length};
+        const summary=ctx.C.groupSummary(ctx.state,name,{start:ctx.range.start,end:ctx.range.end});
+        return {name, count:rows.length, cost:summary.shared, events:events.length};
       }).filter(group=>group.count>0).sort((a,b)=>b.count-a.count||b.cost-a.cost||a.name.localeCompare(b.name,'zh'));
       document.querySelector('#group-results').innerHTML=groups.map(group=>
         '<button class="profile-row" data-group-profile="'+ctx.esc(group.name)+'">'+avatar(ctx,ctx.C.groupProfile(ctx.state,group.name))+'<span><strong>'+ctx.esc(group.name)+'</strong><small>'+group.count+' 条互动 · '+ctx.money(group.cost)+' · '+group.events+' 场参演活动</small></span><span>›</span></button>'
@@ -171,15 +242,35 @@
   }
 
   function history(ctx, title, options, profileHtml) {
-    let limit = 30;
-    let order = 'latest';
-    function paint() {
-      const rows = ctx.C.interactionRows(ctx.state, Object.assign({ start: ctx.range.start, end: ctx.range.end, order }, options));
+    const init = options.initialState || {};
+    let limit = Number(init.limit) > 0 ? Number(init.limit) : 30;
+    let order = init.order === 'oldest' ? 'oldest' : 'latest';
+    let kindFilter = init.kindFilter || 'all';
+    function matchKind(row) {
+      if (kindFilter === 'all') return true;
+      const k = ctx.C.kind(row.item);
+      if (kindFilter === 'phone') return ctx.C.isPhone(row.item, row.event);
+      if (kindFilter === 'cheki') return !ctx.C.isPhone(row.item, row.event) && k !== 'merch' && k !== 'special_drink';
+      return k === kindFilter;
+    }
+    function paint(keepScroll) {
+      const allRows = ctx.C.interactionRows(ctx.state, Object.assign({ start: ctx.range.start, end: ctx.range.end, order }, options));
+      const rows = options.includeExtras ? allRows.filter(matchKind) : allRows;
       const cost = rows.reduce((sum, row) => sum + ctx.C.itemTotal(row.item), 0);
-      ctx.modal(title, (profileHtml || '') + '<p class="subtle">' + ctx.esc(ctx.range.label || '全部历史') + (options.dateBasis === 'activity' ? ' · 按活动日期' : ' · 按拍摄日期') + ' · ' + rows.length + ' 条互动' + (options.hideCost ? '' : ' · 关联记录金额 ' + ctx.money(cost)) + '</p>' + ctx.select('时间顺序', 'history-order', { latest: '最新拍摄在前', oldest: '最早拍摄在前' }, order) + '<div id="person-history">' + rows.slice(0, limit).map(row => rowCard(ctx, row)).join('') + '</div>' + (rows.length ? '' : ctx.empty('本时段暂无互动记录')) + (rows.length > limit ? '<button id="more-history" class="outline">再显示 30 条</button>' : ''), false, options.navMeta);
+      const controlsHtml = options.includeExtras
+        ? '<div class="filter-grid">' + ctx.select('记录类型', 'history-kind', { all: '全部记录', cheki: '拍立得 / 特典', phone: '手机合影', special_drink: '特调', merch: '周边' }, kindFilter) + ctx.select('时间顺序', 'history-order', { latest: '最新日期在前', oldest: '最早日期在前' }, order) + '</div>'
+        : ctx.select('时间顺序', 'history-order', { latest: '最新拍摄在前', oldest: '最早拍摄在前' }, order);
+      const navMeta = options.navMeta
+        ? Object.assign({}, options.navMeta, {
+            snapshot: () => ({ limit, order, kindFilter }),
+            preserveScroll: !!keepScroll,
+          })
+        : null;
+      ctx.modal(title, (profileHtml || '') + '<p class="subtle">' + ctx.esc(ctx.range.label || '全部历史') + (options.dateBasis === 'activity' ? ' · 按活动日期' : ' · 按拍摄日期') + ' · ' + rows.length + ' 条互动' + (options.hideCost ? '' : ' · 关联记录金额 ' + ctx.money(cost)) + '</p>' + controlsHtml + '<div id="person-history">' + rows.slice(0, limit).map(row => rowCard(ctx, row)).join('') + '</div>' + (rows.length ? '' : ctx.empty('本时段暂无互动记录')) + (rows.length > limit ? '<button id="more-history" class="outline">再显示 30 条</button>' : ''), false, navMeta);
       bindRows(ctx);
-      ctx.on('#history-order', 'change', event => { order = event.target.value; paint(); });
-      ctx.on('#more-history', 'click', () => { limit += 30; paint(); });
+      if (options.includeExtras) ctx.on('#history-kind', 'change', event => { kindFilter = event.target.value; limit = 30; paint(true); });
+      ctx.on('#history-order', 'change', event => { order = event.target.value; paint(true); });
+      ctx.on('#more-history', 'click', () => { limit += 30; paint(true); });
       if (options.member) {ctx.on('#edit-profile', 'click', () => editProfile(ctx, options.member));ctx.on('#quick-member','click',()=>ctx.onQuick(options.member));}
       if (options.onPaint) options.onPaint();
     }
@@ -196,7 +287,7 @@
     return (Math.floor((todayUtc - firstUtc) / 86400000) + 1) + ' 天';
   }
 
-  function showMember(ctx,key,dateBasis) {
+  function showMember(ctx,key,dateBasis,restoredState) {
     const profile=profileFor(ctx,key),summary=ctx.C.memberSummary(ctx.state,profile.id,{start:ctx.range.start,end:ctx.range.end,dateBasis});
     const allTime=(ctx.range&&(ctx.range.start||ctx.range.end))?ctx.C.memberSummary(ctx.state,profile.id,{dateBasis}):summary;
     const accounts=(profile.social_accounts||[]).map(account=>ctx.detailLine(account.platform,account.account)).join('');
@@ -212,14 +303,16 @@
     const html='<div class="profile-heading">'+avatar(ctx,profile)+'<div><h2>'+ctx.esc(profile.name)+'</h2>'+groupChips+'</div></div>'+
       '<div class="actions member-actions"><button id="edit-profile" class="outline">编辑资料</button><button id="quick-member" class="primary">＋ 补记互动</button></div>'+
       metaCard+
-      '<div class="card">'+ctx.detailLine('累计特典',summary.count+' 张')+(summary.phoneCount?ctx.detailLine('手机合影',summary.phoneCount+' 张'):'')+ctx.detailLine('初识天数',daysSince(firstMetDate))+ctx.detailLine('初次见面',firstMet)+ctx.detailLine('最近互动',(summary.latest||'').slice(0,10)||'暂无')+(nextMilestone?ctx.detailLine(nextMilestone===100?'距离百切':'距离'+nextMilestone+'切',(nextMilestone-totalTickets)+' 张'):'')+'</div>'+
+      '<div class="card">'+ctx.detailLine('累计特典',summary.count+' 张')+(summary.phoneCount?ctx.detailLine('手机合影',summary.phoneCount+' 张'):'')+(summary.specialDrinkCount?ctx.detailLine('特调',summary.specialDrinkCount+' 杯'):'')+(summary.merchCount?ctx.detailLine('周边',summary.merchCount+' 件'):'')+ctx.detailLine('初识天数',daysSince(firstMetDate))+ctx.detailLine('初次见面',firstMet)+ctx.detailLine('最近互动',(summary.latest||'').slice(0,10)||'暂无')+(nextMilestone?ctx.detailLine(nextMilestone===100?'距离百切':'距离'+nextMilestone+'切',(nextMilestone-totalTickets)+' 张'):'')+'</div>'+
       (summary.forms.length?'<details class="member-details"><summary>特典分类</summary>'+summary.forms.map(row=>ctx.detailLine(row.name,row.count+' 张')).join('')+'</details>':'')+
       (summary.months.length?'<details class="member-details"><summary>互动趋势 · 按拍摄月份</summary>'+summary.months.map(row=>ctx.detailLine(row.name,row.count+' 张')).join('')+'</details>':'')+
-      (profile.note?'<p class="notice" style="margin-top:12px">'+ctx.esc(profile.note)+'</p>':'')+'<p class="subtle">距离百切按全部时间特典券累计计算，以下每条互动显示该条实付金额。</p>';
+      (profile.note?'<p class="notice" style="margin-top:12px">'+ctx.esc(profile.note)+'</p>':'')+'<p class="subtle">距离百切按全部时间特典券累计计算，以下互动列表包含拍切、手机合影、特调及周边记录。</p>';
     history(ctx,profile.name+' · 互动记录',{
       member:profile.id,
       dateBasis,
-      navMeta:{key:'member:'+profile.id,restore:()=>showMember(ctx.fresh?ctx.fresh():ctx,profile.id,dateBasis)},
+      includeExtras:true,
+      initialState:restoredState,
+      navMeta:{key:'member:'+profile.id,restore:saved=>showMember(ctx.fresh?Object.assign({},ctx.fresh(),{range:ctx.range}):ctx,profile.id,dateBasis,saved)},
       onPaint:()=>{
         ctx.allOn('[data-member-group]','click',btn=>{
           const g=profile.groups[Number(btn.dataset.memberGroup)];
@@ -238,10 +331,11 @@
     const orgSpend = new Map(spend.organizers.map(r => [r.id, r]));
     return { metricMap, memberSpend, groupSpend, orgSpend };
   }
-  function manageMembers(ctx) {
-    let query = '', limit = 30;
+  function manageMembers(ctx, restoredState) {
+    const init = restoredState || {};
+    let query = init.query || '', limit = Number(init.limit) > 0 ? Number(init.limit) : 30;
     const { metricMap, memberSpend } = entitySortMaps(ctx);
-    ctx.modal('成员档案管理', '<div class="row"><input id="manage-query" autocomplete="off" placeholder="搜索姓名、曾用名或团体"><button id="manage-create" class="primary compact">新建成员</button></div><p class="subtle">按互动次数与花费排序，包含未记账与已归档成员。</p><div id="managed-members"></div>', false, { key: 'mgr:members', restore: () => manageMembers(ctx.fresh ? ctx.fresh() : ctx) });
+    ctx.modal('成员档案管理', '<div class="row"><input id="manage-query" autocomplete="off" placeholder="搜索姓名、曾用名或团体" value="' + ctx.esc(query) + '"><button id="manage-create" class="primary compact">新建成员</button></div><p class="subtle">按互动次数与花费排序，包含未记账与已归档成员。</p><div id="managed-members"></div>', false, { key: 'mgr:members', snapshot: () => ({ query, limit }), restore: saved => manageMembers(ctx.fresh ? ctx.fresh() : ctx, saved) });
     function results() {
       const profiles = ctx.C.memberCatalog(ctx.state).filter(profile => ctx.C.search(profile, query, root.IdolPinyin)).sort((a, b) => {
         const msA = memberSpend.get(a.id) || { count: 0, cost: 0 }, msB = memberSpend.get(b.id) || { count: 0, cost: 0 };
@@ -327,7 +421,10 @@
       visible.forEach(item => chosen.add(item.key));
       renderBody();
     });
-    ctx.on('#batch-back', 'click', () => config.onBack(ctx));
+    ctx.on('#batch-back', 'click', () => {
+      if (ctx.hasPrevModal && ctx.hasPrevModal()) ctx.popModal(true);
+      else config.onBack(ctx);
+    });
     ctx.on('#save-batch-assign', 'click', () => config.onSave(Array.from(chosen)));
     renderBody();
   }
@@ -409,7 +506,12 @@
       true,
     );
     setupAvatarPicker(ctx, token, '#confirm-organizer-rename', '#entity-avatar-preview', Object.assign({}, profile, { name: originalName || '社' }), data => { pendingAvatar = data; });
-    ctx.on('#organizer-edit-back', 'click', () => onBack ? onBack(ctx) : (originalName ? showOrganizer(ctx, originalName) : manageOrganizers(ctx)));
+    ctx.on('#organizer-edit-back', 'click', () => {
+      if (ctx.hasPrevModal && ctx.hasPrevModal()) ctx.popModal(true);
+      else if (onBack) onBack(ctx);
+      else if (originalName) showOrganizer(ctx, originalName);
+      else manageOrganizers(ctx);
+    });
     ctx.on('#confirm-organizer-rename', 'click', () => {
       const nextName = ctx.read('organizer-rename-input');
       if (!nextName) throw new Error('请填写事务所名称');
@@ -442,7 +544,13 @@
         }).join('')
       : ctx.empty('暂无旗下团体，可点击上方「批量添团体」关联');
     const eventHtml = events.length
-      ? events.slice(0, 30).map(ev => '<button class="interaction-card" data-organizer-event="' + ctx.esc(ev.id) + '"><div class="row"><strong>' + ctx.esc(ev.event_name || '未命名活动') + '</strong><strong>' + ctx.money(ctx.C.eventTotal(ev)) + '</strong></div><p>' + ctx.esc(ev.date + (ev.venue && ev.venue !== '-' ? ' · ' + ev.venue : '')) + '</p></button>').join('')
+      ? events.slice(0, 30).map(ev => {
+        const badge = mediaBadgeButton(ctx, ev.attachments, ev.id, -1);
+        const sub = '<p>' + ctx.esc(ev.date + (ev.venue && ev.venue !== '-' ? ' · ' + ev.venue : '')) + '</p>';
+        return '<div class="interaction-card interaction-card-shell" data-organizer-event="' + ctx.esc(ev.id) + '" role="button" tabindex="0">' +
+          '<div class="row"><strong>' + ctx.esc(ev.event_name || '未命名活动') + '</strong><strong>' + ctx.money(ctx.C.eventTotal(ev)) + '</strong></div>' +
+          '<div class="interaction-card-lower"><div class="interaction-card-body">' + sub + '</div>' + badge + '</div></div>';
+      }).join('')
       : ctx.empty('暂未关联主办演出');
     ctx.modal(
       name + ' · 事务所详情',
@@ -457,7 +565,7 @@
           : (!groups.length ? '<button id="remove-unused-organizer" class="danger">移除未使用预设</button>' : '')) +
         '</div>',
       false,
-      { key: 'organizer:' + name, restore: () => showOrganizer(ctx.fresh ? ctx.fresh() : ctx, name) },
+      { key: 'organizer:' + name, restore: () => showOrganizer(ctx.fresh ? Object.assign({}, ctx.fresh(), { range: ctx.range }) : ctx, name) },
     );
     ctx.on('#edit-organizer-profile', 'click', () => editOrganizer(ctx, name, c => showOrganizer(c, name)));
     ctx.on('#organizer-batch-groups', 'click', () => batchAssignGroups(ctx, name));
@@ -466,8 +574,12 @@
       const g = groups[Number(btn.dataset.organizerGroup)];
       if (g) showGroup(ctx, g, 'activity');
     });
-    ctx.allOn('[data-organizer-event]', 'click', btn => ctx.onEvent(btn.dataset.organizerEvent));
-    ctx.on('#organizer-back-list', 'click', () => manageOrganizers(ctx));
+    bindCardTrigger(ctx, '[data-organizer-event]', btn => ctx.onEvent(btn.dataset.organizerEvent));
+    bindMediaBadges(ctx);
+    ctx.on('#organizer-back-list', 'click', () => {
+      if (ctx.hasPrevModal && ctx.hasPrevModal('mgr:organizers')) ctx.popModal(true);
+      else manageOrganizers(ctx);
+    });
     ctx.on('#organizer-view-records', 'click', () => {
       ctx.closeModal(true);
       if (ctx.onFilterOrganizer) ctx.onFilterOrganizer(name);
@@ -484,8 +596,9 @@
       manageOrganizers(refreshCtx(ctx, next));
     });
   }
-  function manageOrganizers(ctx) {
-    let query = '', limit = 30;
+  function manageOrganizers(ctx, restoredState) {
+    const init = restoredState || {};
+    let query = init.query || '', limit = Number(init.limit) > 0 ? Number(init.limit) : 30;
     const { orgSpend } = entitySortMaps(ctx);
     const eventCounts = new Map();
     const groupCounts = new Map();
@@ -499,11 +612,11 @@
     }
     ctx.modal(
       '事务所管理',
-      '<div class="row"><input id="organizer-query" autocomplete="off" placeholder="搜索事务所名称或拼音"><button id="organizer-create" class="primary compact">＋ 新建</button></div>' +
+      '<div class="row"><input id="organizer-query" autocomplete="off" placeholder="搜索事务所名称或拼音" value="' + ctx.esc(query) + '"><button id="organizer-create" class="primary compact">＋ 新建</button></div>' +
         '<p class="subtle">按互动与主办次数及花费排序，支持设置头像备注与批量关联。</p>' +
         '<div id="managed-organizers"></div>',
       false,
-      { key: 'mgr:organizers', restore: () => manageOrganizers(ctx.fresh ? ctx.fresh() : ctx) },
+      { key: 'mgr:organizers', snapshot: () => ({ query, limit }), restore: saved => manageOrganizers(ctx.fresh ? ctx.fresh() : ctx, saved) },
     );
     function results() {
       const catalog = ctx.C.organizerCatalog(ctx.state).filter(name => ctx.C.search({ name }, query, root.IdolPinyin)).sort((a, b) => {
@@ -568,7 +681,12 @@
     ctx.bindHistory('group-organizer-history', 'group-organizers', () => ctx.C.organizerCatalog(ctx.state), (selected, previous) => {
       document.querySelector('#group-organizers').value = ctx.C.names([].concat(ctx.C.names(previous), [selected])).join('，');
     });
-    ctx.on('#group-edit-back', 'click', () => onBack ? onBack(ctx) : (originalName ? showGroup(ctx, originalName) : manageGroups(ctx)));
+    ctx.on('#group-edit-back', 'click', () => {
+      if (ctx.hasPrevModal && ctx.hasPrevModal()) ctx.popModal(true);
+      else if (onBack) onBack(ctx);
+      else if (originalName) showGroup(ctx, originalName);
+      else manageGroups(ctx);
+    });
     ctx.on('#confirm-group-save', 'click', () => {
       const nextName = ctx.read('group-rename-input');
       if (!nextName) throw new Error('请填写团体名称');
@@ -594,8 +712,9 @@
       runSave();
     });
   }
-  function manageGroups(ctx) {
-    let query = '', limit = 30;
+  function manageGroups(ctx, restoredState) {
+    const init = restoredState || {};
+    let query = init.query || '', limit = Number(init.limit) > 0 ? Number(init.limit) : 30;
     const { groupSpend } = entitySortMaps(ctx);
     const memberCounts = new Map();
     for (const member of ctx.C.memberCatalog(ctx.state)) {
@@ -603,11 +722,11 @@
     }
     ctx.modal(
       '团体管理',
-      '<div class="row"><input id="group-manage-query" autocomplete="off" placeholder="搜索团体名称或拼音"><button id="group-manage-create" class="primary compact">＋ 新建</button></div>' +
+      '<div class="row"><input id="group-manage-query" autocomplete="off" placeholder="搜索团体名称或拼音" value="' + ctx.esc(query) + '"><button id="group-manage-create" class="primary compact">＋ 新建</button></div>' +
         '<p class="subtle">按互动次数与花费排序，支持设置头像、归属事务所与备注。</p>' +
         '<div id="managed-groups"></div>',
       false,
-      { key: 'mgr:groups', restore: () => manageGroups(ctx.fresh ? ctx.fresh() : ctx) },
+      { key: 'mgr:groups', snapshot: () => ({ query, limit }), restore: saved => manageGroups(ctx.fresh ? ctx.fresh() : ctx, saved) },
     );
     function results() {
       const catalog = ctx.C.groupCatalog(ctx.state).filter(name => ctx.C.search({ name }, query, root.IdolPinyin)).sort((a, b) => {
@@ -647,14 +766,17 @@
     ctx.modal('合并成员档案','<p class="notice">将 '+ctx.esc(source.name)+' 的历史互动和团体资料并入所选档案，同一条合影的重复身份会合并。消费金额与照片数量保留。</p>'+ctx.select('保留的成员档案','merge-member-target',Object.fromEntries(candidates.map(profile=>[profile.id,ctx.C.memberLabel(profile,ctx.state)])),candidates[0]&&candidates[0].id)+'<div id="form-error" class="error"></div><button id="confirm-member-merge" class="primary" style="width:100%">确认合并</button>');
     ctx.on('#confirm-member-merge','click',()=>{if(!candidates.length)throw new Error('请先创建另一份成员档案');(ctx.askConfirm||((o,fn)=>{if(confirm(o.message||o))fn();}))({title:'合并成员档案',message:'确认合并这两份成员档案？保存前会保留上一份状态。',okText:'确认合并'},()=>{ctx.persist(ctx.C.mergeMember(ctx.state,sourceId,ctx.read('merge-member-target')));ctx.closeModal(true);ctx.rerender();ctx.notify('档案与全部历史记录已合并');});});
   }
-  function showGroup(ctx, name, dateBasis) {
+  function showGroup(ctx, name, dateBasis, restoredState) {
     const profile=ctx.C.groupProfile(ctx.state,name);
     const events=ctx.C.filterRecords(ctx.state.records,{start:ctx.range.start,end:ctx.range.end}).filter(event=>ctx.C.names(event.performing_groups).includes(name));
     const orgHtml=(profile.organizers||[]).length?'<div class="chips" style="margin:6px 0 0">'+(profile.organizers||[]).map((org,idx)=>'<button type="button" data-group-organizer="'+idx+'">'+ctx.esc(org)+' ›</button>').join('')+'</div>':'<p>暂未关联事务所</p>';
     const heading='<div class="profile-heading">'+avatar(ctx,profile)+'<div><h2>'+ctx.esc(name)+'</h2>'+orgHtml+'</div></div>'+
       '<div class="actions member-actions"><button id="edit-group-profile" class="outline">编辑团体资料</button></div>'+
       (profile.note?'<p class="notice" style="margin-bottom:12px">'+ctx.esc(profile.note)+'</p>':'');
-    const lineup=events.length?'<details class="group-performances"><summary>参演活动 '+events.length+' 场</summary>'+events.map(event=>'<button class="interaction-card" data-interaction-event="'+ctx.esc(event.id)+'">'+ctx.esc(event.date+' · '+event.event_name)+'</button>').join('')+'</details>':'';
+    const lineup=events.length?'<details class="group-performances"><summary>参演活动 '+events.length+' 场</summary>'+events.map(event=>{
+      const badge=mediaBadgeButton(ctx,event.attachments,event.id,-1);
+      return '<div class="interaction-card interaction-card-shell" data-interaction-event="'+ctx.esc(event.id)+'" role="button" tabindex="0"><div class="interaction-card-lower compact"><div class="interaction-card-body"><strong>'+ctx.esc(event.date+' · '+event.event_name)+'</strong></div>'+badge+'</div></div>';
+    }).join('')+'</details>':'';
     const summary=ctx.C.groupSummary(ctx.state,name,{start:ctx.range.start,end:ctx.range.end,dateBasis});
     const distRows=[];
     for(const member of summary.members){
@@ -662,7 +784,9 @@
       const parts=[];
       if(member.chekiCount)parts.push('拍立得 '+member.chekiCount+' 张');
       if(member.phoneCount)parts.push('手机合影 '+member.phoneCount+' 张');
-      if(!parts.length&&member.count)parts.push(member.count+' 张');
+      if(member.specialDrinkCount)parts.push('特调 '+member.specialDrinkCount+' 杯');
+      if(member.merchCount)parts.push('周边 '+member.merchCount+' 件');
+      if(!parts.length&&member.count)parts.push(member.count+' 次');
       distRows.push('<button type="button" class="member-dist-row" data-dist-member="'+ctx.esc(member.id)+'"><span class="member-dist-left">'+avatar(ctx,prof,'sm')+'<strong>'+ctx.esc(ctx.C.memberLabel(prof,ctx.state))+'</strong></span><span class="member-dist-right"><strong>'+ctx.money(member.cost)+' ›</strong><small>'+ctx.esc(parts.join(' · '))+'</small></span></button>');
     }
     if(summary.groupCheki&&summary.groupCheki.count>0){
@@ -671,12 +795,20 @@
     if(summary.groupPhone&&summary.groupPhone.count>0){
       distRows.push('<div class="member-dist-row static"><span class="member-dist-left">'+avatar(ctx,profile,'sm')+'<strong>团体手机合影</strong></span><span class="member-dist-right"><strong>'+ctx.money(summary.groupPhone.cost)+'</strong><small>手机合影 '+summary.groupPhone.count+' 张</small></span></div>');
     }
+    if(summary.groupSpecialDrink&&summary.groupSpecialDrink.count>0){
+      distRows.push('<div class="member-dist-row static"><span class="member-dist-left">'+avatar(ctx,profile,'sm')+'<strong>团体特调</strong></span><span class="member-dist-right"><strong>'+ctx.money(summary.groupSpecialDrink.cost)+'</strong><small>特调 '+summary.groupSpecialDrink.count+' 杯</small></span></div>');
+    }
+    if(summary.groupMerch&&summary.groupMerch.count>0){
+      distRows.push('<div class="member-dist-row static"><span class="member-dist-left">'+avatar(ctx,profile,'sm')+'<strong>团体周边</strong></span><span class="member-dist-right"><strong>'+ctx.money(summary.groupMerch.cost)+'</strong><small>周边 '+summary.groupMerch.count+' 件</small></span></div>');
+    }
     const distribution='<div class="card">'+ctx.detailLine('总花费',ctx.money(summary.shared))+'</div><details class="member-details"><summary>成员互动分布</summary>'+(distRows.length?'<div class="member-dist-list">'+distRows.join('')+'</div>':'<p class="subtle">本时段暂无互动分布</p>')+'</details>';
     history(ctx, name + ' · 团体', {
       group: name,
       dateBasis,
       hideCost: true,
-      navMeta: { key: 'group:' + name, restore: () => showGroup(ctx.fresh ? ctx.fresh() : ctx, name, dateBasis) },
+      includeExtras: true,
+      initialState: restoredState,
+      navMeta: { key: 'group:' + name, restore: saved => showGroup(ctx.fresh ? Object.assign({}, ctx.fresh(), { range: ctx.range }) : ctx, name, dateBasis, saved) },
       onPaint: () => {
         ctx.on('#edit-group-profile', 'click', () => editGroup(ctx, name, c => showGroup(c, name, dateBasis)));
         ctx.allOn('[data-group-organizer]', 'click', btn => {
@@ -758,5 +890,5 @@
   }
 
   root.onNativeAvatar = (token, data) => { if (avatarReceiver && avatarReceiver.token === token) avatarReceiver.receive(data); };
-  root.IdolPeople = { render, bind, manageMembers, manageOrganizers, manageGroups, showOrganizer, avatar, profileFor, showMember, showGroup, navigation, setSection: section => { view.section = section; } };
+  root.IdolPeople = { render, bind, manageMembers, manageOrganizers, manageGroups, showOrganizer, avatar, profileFor, showMember, showGroup, mediaBadge: mediaBadgeButton, navigation, setSection: section => { view.section = section; } };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -250,7 +250,7 @@ test('schema 1 migration drops images and preserves all non-image records, money
   assert.throws(() => Core.parseBackup(before), /v1\.2\.0/);
   const migrated = Core.parseBackup(before, { allowLegacy: true });
   assert.equal(migrated.version, 7);
-  assert.equal(migrated.app_version, '1.3.3');
+  assert.equal(migrated.app_version, '1.3.6');
   const expectedRecords = JSON.parse(JSON.stringify(source.records));
   delete expectedRecords[0].interactions[0].image;
   expectedRecords[0].ticket_quantity=1;expectedRecords[0].ticket_type='付费';expectedRecords[0].ticket_is_free=false;expectedRecords[0].member_roles=[];expectedRecords[0].interactions[0].participant_groups=[];
@@ -267,7 +267,7 @@ test('schema 1 migration drops images and preserves all non-image records, money
 
 test('new install state is blank, contains no private seed, and returns independent objects', () => {
   const empty = Core.createEmptyState();
-  assert.deepEqual(empty, { format: 'idol-tracker-backup', version: 7, app_version: '1.3.3', records: [], members: [], config: { monthly_budget: 0, backup_reminder_days: 0 }, assets: { images: {} } });
+  assert.deepEqual(empty, { format: 'idol-tracker-backup', version: 7, app_version: '1.3.6', records: [], members: [], config: { monthly_budget: 0, backup_reminder_days: 0 }, assets: { images: {} } });
   assert.deepEqual(Core.validateState(empty), empty);
   empty.records.push(event()); empty.config.monthly_budget = 50; empty.assets.images['private.jpg'] = 'data:image/jpeg;base64,AAAA';
   assert.deepEqual(Core.createEmptyState().records, []);
@@ -343,7 +343,7 @@ test('1.1.0 schema 2 data drops images without changing other fields and remains
   previous.records[0].interactions[0].image = 'photo.jpg';
   previous.assets.images['photo.jpg'] = 'data:image/jpeg;base64,AAAA';
   const source = JSON.stringify(previous), expected = JSON.parse(JSON.stringify(previous));
-  expected.app_version = '1.3.3';
+  expected.app_version = '1.3.6';
   expected.version = 7;
   delete expected.records[0].interactions[0].image;
   expected.assets.images = {};
@@ -667,7 +667,7 @@ test('statistics omits empty activity types and months but includes free recorde
 test('v1.2 migration assigns stable identities and fills missing historical groups from the first profile group',()=>{
  const original={version:5,app_version:'1.1.5',members:[{name:'甲',groups:['团A','团B']},{name:'乙',groups:['团C']}],config:{monthly_budget:999},records:[event({member_roles:[{member:'乙',group:'团C'}],interactions:[{id:'missing',member:'甲',tickets:2,total_cost:80},{id:'explicit',member:'甲',affiliated_group:'团B',tickets:1,total_cost:60},{id:'shared',cheki_type:'multi',members:['甲','乙'],tickets:1,total_cost:90}]})]};
  const migrated=Core.validateState(original),e=migrated.records[0],id=migrated.members[0].id;
- assert.equal(migrated.version,7);assert.equal(migrated.app_version,'1.3.3');assert.ok(id);
+ assert.equal(migrated.version,7);assert.equal(migrated.app_version,'1.3.6');assert.ok(id);
  assert.equal(e.interactions[0].member_id,id);assert.equal(e.interactions[0].participant_groups[0].group,'团A');assert.equal(e.interactions[1].participant_groups[0].group,'团B');assert.deepEqual(e.interactions[2].participant_groups.map(role=>role.group),['团A','团C']);
  assert.equal(Core.stats(migrated.records).total,23000);assert.equal(Core.stats(migrated.records).ticketCount,4);
  assert.deepEqual(Core.validateState(migrated),migrated);assert.equal(original.records[0].interactions[0].member_id,undefined);
@@ -904,7 +904,7 @@ test('v1.2.5 core: merch multi-entity links/renames/merges, online purchase foot
  // Backward compatibility with v1.2.0..1.2.4 backups (including legacy is_theme & phone_photo)
  const v124=JSON.stringify({format:'idol-tracker-backup',version:7,app_version:'1.2.4',records:[event({id:'old-124',event_type:'phone_photo',interactions:[{type:'cheki',member:'乙',benefit_format:'theme',is_theme:true,tickets:1,price_per_ticket:50,total_cost:50}]})],members:[],config:{monthly_budget:0,backup_reminder_days:0}});
  const restored=Core.parseBackup(v124);
- assert.equal(restored.app_version,'1.3.3');
+ assert.equal(restored.app_version,'1.3.6');
  assert.equal(restored.records[0].interactions[0].is_theme,true);
 });
 
@@ -945,7 +945,7 @@ test('v1.3.0 core: entitySpendingSummary (members/groups/organizers sorted desce
    {id:'m5',data:'data:video/mp4;base64,AAAA',media_type:'video'}
   ]}]})]
  }));
- assert.equal(vids.app_version,'1.3.3');
+ assert.equal(vids.app_version,'1.3.6');
  assert.equal(vids.records[0].interactions[0].attachments.length,5);
  assert.throws(()=>Core.validateState({...data,records:[event({id:'bad-v',interactions:[{type:'phone',member:'甲',tickets:1,total_cost:0,attachments:[{id:'x',data:'https://idol.local/photos/'+aHash+'.avi'}]}]})]}),/媒体格式/);
 });
@@ -987,7 +987,7 @@ test('v1.3.2 core: entitySpendingSummary deduplicates multi-member/multi-group c
  assert.equal(orgA.merchCount,2);
  assert.equal(orgA.cost,16000);
  assert.equal(Core.itemName({type:'cheki',cheki_type:'group',member:'旧字段',group_name:'正确团'}),'正确团');
- assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.1'})).app_version,'1.3.3');
+ assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.1'})).app_version,'1.3.6');
 });
 
 test('v1.3.3 core: groupSummary distinguishes cheki, phone photo, group cheki, and group phone',()=>{
@@ -1009,5 +1009,71 @@ test('v1.3.3 core: groupSummary distinguishes cheki, phone photo, group cheki, a
  assert.equal(summary.members[0].count,5);
  assert.deepEqual(summary.groupCheki,{count:1,cost:15000});
  assert.deepEqual(summary.groupPhone,{count:1,cost:3000});
- assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.2'})).app_version,'1.3.3');
+ assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.2'})).app_version,'1.3.6');
+ assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.3'})).app_version,'1.3.6');
+});
+
+test('v1.3.5 core: special_drink validation/stats/spending/summary, includeExtras rows, and v1.3.4 backup compat',()=>{
+ // 1. special_drink requires at least one member or group
+ assert.throws(()=>state([event({interactions:[{type:'special_drink',item_name:'草莓特调',quantity:1,price:60,total_cost:60}]})]),/至少绑定/);
+ // 2. Valid special_drink + merch alongside cheki & phone
+ let data=state([
+  event({id:'e-drink',date:'2026-11-22',event_type:'performance',organizers:['主催A'],performing_groups:['团A','团B'],ticket_fee:80,interactions:[
+   {type:'cheki',cheki_type:'individual',member:'甲',tickets:2,price_per_ticket:80,total_cost:160,participant_groups:[{member:'甲',group:'团A'}]},
+   {type:'special_drink',item_name:'',quantity:2,price:45,total_cost:90,merch_members:['甲']},
+   {type:'special_drink',item_name:'联合特调',quantity:1,price:60,total_cost:60,affiliated_groups:['团B']},
+   {type:'merch',item_name:'亚克力立牌',quantity:3,price:50,total_cost:150,merch_members:['甲'],affiliated_groups:['团A']}
+  ]})
+ ]);
+ data.members=[{name:'甲',groups:['团A']}];
+ data.config.group_profiles=[{name:'团A',organizers:['主催A']},{name:'团B',organizers:['主催B']}];
+ data=Core.validateState(data);
+ assert.equal(Core.itemName(data.records[0].interactions[1]),'特调');
+ const s=Core.stats(data.records);
+ assert.equal(s.ticketCount,2);
+ assert.equal(s.merchCount,3);
+ assert.equal(s.specialDrinkCount,3);
+ assert.equal(s.benefit,16000);
+ assert.equal(s.specialDrink,15000);
+ assert.equal(s.merch,15000);
+ assert.equal(s.total,8000+16000+15000+15000);
+ assert.equal(s.merchRanking.length,1,'special_drink does not pollute merchRanking');
+ // 3. interactionRows default vs includeExtras & memberSummary / groupSummary
+ assert.equal(Core.interactionRows(data,{member:'甲'}).length,1);
+ assert.equal(Core.interactionRows(data,{member:'甲',includeExtras:true}).length,3);
+ assert.equal(Core.interactionRows(data,{group:'团A',includeExtras:true}).length,3);
+ assert.equal(Core.interactionRows(data,{group:'团B',includeExtras:true}).length,1);
+ const ms=Core.memberSummary(data,'甲');
+ assert.equal(ms.count,2,'special_drink and merch do not inflate cheki milestone count');
+ assert.equal(ms.specialDrinkCount,2);
+ assert.equal(ms.merchCount,3);
+ assert.equal(ms.records,3);
+ const gsA=Core.groupSummary(data,'团A');
+ assert.equal(gsA.shared,16000+9000+15000);
+ assert.equal(gsA.members[0].specialDrinkCount,2);
+ assert.equal(gsA.members[0].merchCount,3);
+ const gsB=Core.groupSummary(data,'团B');
+ assert.equal(gsB.shared,6000);
+ assert.deepEqual(gsB.groupSpecialDrink,{count:1,cost:6000});
+ // 4. entitySpendingSummary attributes special_drink accurately to member, inferred/explicit group, and organizer
+ const spend=Core.entitySpendingSummary(data,data.records);
+ assert.equal(spend.members.find(r=>r.name==='甲').cost,40000);
+ assert.equal(spend.members.find(r=>r.name==='甲').specialDrinkCount,2);
+ assert.equal(spend.groups.find(r=>r.name==='团A').cost,40000);
+ assert.equal(spend.groups.find(r=>r.name==='团B').cost,6000);
+ assert.equal(spend.organizers.find(r=>r.name==='主催A').cost,48000);
+ assert.equal(spend.organizers.find(r=>r.name==='主催B').cost,6000);
+ // 5. renameMember, mergeMember & renameGroup synchronize special_drink items
+ data.members.push({id:'target-p',name:'主成员',groups:['团A']});
+ data=Core.renameMember(data,Core.resolveMember(data,'甲').id,'改名甲');
+ assert.equal(data.records[0].interactions[1].merch_members[0],'改名甲');
+ data=Core.mergeMember(data,Core.resolveMember(data,'改名甲').id,'target-p');
+ assert.equal(data.records[0].interactions[1].merch_members[0],'主成员');
+ data=Core.renameGroup(data,'团B','新团B').state;
+ assert.deepEqual(data.records[0].interactions[2].affiliated_groups,['新团B']);
+ // 6. v1.3.4 backup compatibility & frequent/prices suggestions
+ assert.deepEqual(Core.frequent(data.records,'special_drink_name'),['联合特调']);
+ assert.deepEqual(Core.prices(data.records,'','special_drink',null,'performance'),[45,60]);
+ assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.4'})).app_version,'1.3.6');
+ assert.equal(Core.parseBackup(JSON.stringify({...data,app_version:'1.3.5'})).app_version,'1.3.6');
 });

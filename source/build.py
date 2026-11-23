@@ -21,13 +21,14 @@ BT = SDK / 'build-tools' / '35.0.0'
 ANDROID = SDK / 'platforms' / 'android-35' / 'android.jar'
 BUILD = ROOT / 'build'
 SIGNING = ROOT / 'private-signing'
-VERSION = '1.3.3'
-VERSION_CODE = 17
+VERSION = '1.3.6'
+VERSION_CODE = 20
 OUT = ROOT / 'release' / VERSION
 PRIVATE = ROOT / 'private-test-artifacts' / VERSION
 APK = OUT / ('偶像活动手账_Android_v' + VERSION + '.apk')
 LEGACY_APK = ROOT / 'release/偶像活动手账_Android_v1.0.0.apk'
-UPGRADE_APK = ROOT / 'release/1.3.2/偶像活动手账_Android_v1.3.2.apk'
+LEGACY_CERT_RECORD = ROOT / 'release/APK签名验证.txt'
+UPGRADE_APK = ROOT / 'release/1.3.5/偶像活动手账_Android_v1.3.5.apk'
 ASSET_ALLOWLIST = (
     'seed-backup.json', 'www/index.html', 'www/style.css', 'www/stats.css',
     'www/extras.js', 'www/photos.js', 'www/people.js', 'www/core.js', 'www/pinyin.js', 'www/stats-ui.js', 'www/app.js',
@@ -105,13 +106,21 @@ def main():
         '--out', output, BUILD/'aligned.apk')
     verification = subprocess.check_output([str(v) for v in [*signer, 'verify', '--verbose', '--print-certs', output]],
                                            text=True, encoding='utf-8')
-    if not LEGACY_APK.is_file():
-        raise RuntimeError('找不到原始 1.0.0 APK，无法核对升级签名。')
-    previous_verification = subprocess.check_output([str(v) for v in [*signer, 'verify', '--verbose', '--print-certs', LEGACY_APK]], text=True, encoding='utf-8')
     certificate_line = 'Signer #1 certificate SHA-256 digest:'
     certificate = next(line for line in verification.splitlines() if line.startswith(certificate_line))
+    if LEGACY_APK.is_file():
+        previous_verification = subprocess.check_output([str(v) for v in [*signer, 'verify', '--verbose', '--print-certs', LEGACY_APK]], text=True, encoding='utf-8')
+    elif LEGACY_CERT_RECORD.is_file():
+        previous_verification = LEGACY_CERT_RECORD.read_text(encoding='utf-8')
+    else:
+        raise RuntimeError('找不到原始 1.0.0 APK 或签名记录，无法核对升级签名。')
     previous_certificate = next(line for line in previous_verification.splitlines() if line.startswith(certificate_line))
     assert certificate == previous_certificate, '升级签名与 1.0.0 不一致'
+    if not UPGRADE_APK.is_file():
+        raise RuntimeError('找不到上一版本 APK，无法核对升级签名：' + str(UPGRADE_APK))
+    upgrade_verification = subprocess.check_output([str(v) for v in [*signer, 'verify', '--verbose', '--print-certs', UPGRADE_APK]], text=True, encoding='utf-8')
+    upgrade_certificate = next(line for line in upgrade_verification.splitlines() if line.startswith(certificate_line))
+    assert certificate == upgrade_certificate, '升级签名与上一版本不一致'
     run(BT/'zipalign.exe', '-c', '-P', '16', '4', output)
     shutil.copyfile(output, BUILD/'inspect.apk')
     badging = subprocess.check_output([str(BT/'aapt.exe'), 'dump', 'badging', 'build/inspect.apk'],

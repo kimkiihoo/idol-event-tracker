@@ -163,6 +163,7 @@
       const parts = [];
       if (row.chekiCount) parts.push('特典 ' + row.chekiCount + ' 张');
       if (row.phoneCount) parts.push('手机 ' + row.phoneCount + ' 张');
+      if (row.specialDrinkCount) parts.push('特调 ' + row.specialDrinkCount + ' 杯');
       if (row.merchCount) parts.push('周边 ' + row.merchCount + ' 件');
       if (row.eventCount) parts.push('主办 ' + row.eventCount + ' 场');
       if (periodTotal > 0) parts.push('占本期 ' + percent(row.cost, periodTotal));
@@ -214,6 +215,7 @@
       {label:'Drink 代',kind:'drink',cost:stats.drink,present:stats.drink>0},
       {label:'特典',kind:'benefits',cost:stats.benefit,present:stats.ticketCount>0||stats.benefit>0,note:stats.ticketCount+' 张'},
       {label:'手机合影',kind:'phone',cost:stats.phone||0,present:(stats.phoneCount||0)>0||(stats.phone||0)>0,note:(stats.phoneCount||0)+' 张'},
+      {label:'特调',kind:'special_drink',cost:stats.specialDrink||0,present:(stats.specialDrinkCount||0)>0||(stats.specialDrink||0)>0,note:(stats.specialDrinkCount||0)+' 杯'},
       {label:'周边',kind:'merch',cost:stats.merch,present:stats.merchCount>0||stats.merch>0}
     ].filter(category=>category.present).sort((a, b) => b.cost - a.cost || a.label.localeCompare(b.label, 'zh'));
     html += '<div class="section-title row"><h2>钱花在哪里</h2><small>按金额排序 · 占本期总支出</small></div><div class="card">' + (categories.map(category=>bar(ctx,category.label,category.cost,stats.total,category.note,category.kind)).join('')||'<div class="empty">本时段暂无消费明细。</div>') + '</div>';
@@ -230,7 +232,7 @@
     const stats = ctx.C.stats(ctx.records);
     let html = '<section id="idol-stats"><p class="stats-scope">' + e(ctx,rangeLabel(ctx)) + '</p>';
     html += '<div class="section-title row"><h2>城市足迹</h2><small>金额 / 次数</small></div><div class="card">' + locationControls('cities') + '<div id="stats-cities">' + locations(ctx, stats, 'cities') + '</div></div>';
-    html += '<div class="section-title row"><h2>场地</h2><small>金额 / 次数</small></div><div class="card">' + locationControls('venues') + '<div id="stats-venues">' + locations(ctx, stats, 'venues') + '</div><p class="chart-note">相同场地名按城市分别统计；次数为活动条数，金额包含归属于该活动的门票、Drink、特典及周边。</p></div>';
+    html += '<div class="section-title row"><h2>场地</h2><small>金额 / 次数</small></div><div class="card">' + locationControls('venues') + '<div id="stats-venues">' + locations(ctx, stats, 'venues') + '</div><p class="chart-note">相同场地名按城市分别统计；次数为活动条数，金额包含归属于该活动的门票、Drink、特典、特调及周边。</p></div>';
     return html + '</section>';
   }
   function showMonthly(ctx) {
