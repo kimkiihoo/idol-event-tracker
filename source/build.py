@@ -21,14 +21,14 @@ BT = SDK / 'build-tools' / '35.0.0'
 ANDROID = SDK / 'platforms' / 'android-35' / 'android.jar'
 BUILD = ROOT / 'build'
 SIGNING = ROOT / 'private-signing'
-VERSION = '1.3.6'
-VERSION_CODE = 20
+VERSION = '1.4.1'
+VERSION_CODE = 23
 OUT = ROOT / 'release' / VERSION
 PRIVATE = ROOT / 'private-test-artifacts' / VERSION
 APK = OUT / ('偶像活动手账_Android_v' + VERSION + '.apk')
 LEGACY_APK = ROOT / 'release/偶像活动手账_Android_v1.0.0.apk'
 LEGACY_CERT_RECORD = ROOT / 'release/APK签名验证.txt'
-UPGRADE_APK = ROOT / 'release/1.3.5/偶像活动手账_Android_v1.3.5.apk'
+UPGRADE_APK = ROOT / 'release/1.4.0/偶像活动手账_Android_v1.4.0.apk'
 ASSET_ALLOWLIST = (
     'seed-backup.json', 'www/index.html', 'www/style.css', 'www/stats.css',
     'www/extras.js', 'www/photos.js', 'www/people.js', 'www/core.js', 'www/pinyin.js', 'www/stats-ui.js', 'www/app.js',
@@ -59,15 +59,38 @@ def run(*args):
                                    for a in args[1:]], check=True, cwd=ROOT)
 
 
+def sync_source():
+    """将当前公开源码精确镜像至 release/<VERSION>/source/，排除私有数据与临时文件。"""
+    source_dir = OUT / 'source'
+    if source_dir.resolve().parent != OUT.resolve():
+        raise RuntimeError('Unexpected source directory')
+    if source_dir.exists():
+        shutil.rmtree(source_dir)
+    source_dir.mkdir(parents=True, exist_ok=True)
+    for relative in ('build.py', 'prepare_seed.py', 'tests/core.test.js', 'tests/app.test.js', 'README.md', '.gitignore'):
+        src = ROOT / relative
+        dst = source_dir / relative
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+    main_root = ROOT / 'app/src/main'
+    for src in main_root.rglob('*'):
+        if not src.is_file() or '__pycache__' in src.parts:
+            continue
+        dst = source_dir / src.relative_to(ROOT)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--native-only', action='store_true')
+    parser.add_argument('--sync-source', action='store_true')
     args = parser.parse_args()
     assets = validate_public_assets() if not args.native_only else None
     for path in (JDK/'java.exe', JDK/'javac.exe', BT/'aapt2.exe', ANDROID):
         if not path.exists():
             raise RuntimeError('缺少构建工具：' + str(path) + '。可通过 IDOL_ANDROID_TOOLS 指定工具目录。')
-    # Delete only generated files inside this project's build directory, never source data.
+    # 仅清理本项目生成的 build 目录，绝不触碰源码或数据目录。
     if BUILD.exists():
         if BUILD.resolve().parent != ROOT.resolve():
             raise RuntimeError('Unexpected build directory')
@@ -132,13 +155,16 @@ def main():
     assert ("versionCode='" + str(VERSION_CODE) + "'") in badging and ("versionName='" + VERSION + "'") in badging
     with zipfile.ZipFile(output) as package:
         assert sorted(name for name in package.namelist() if name.startswith('assets/')) == sorted('assets/' + name for name in ASSET_ALLOWLIST)
-    # Publish only after package identity, signature, alignment and public assets pass.
+    # 包名、签名、16KB 对齐及空白公开资源全部验证通过后才发布正式 APK。
     shutil.copyfile(output, APK)
     output = APK
     (PRIVATE/'APK签名验证.txt').write_text(verification, encoding='utf-8')
     (PRIVATE/'APK信息.txt').write_text(badging, encoding='utf-8')
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
     (OUT/'SHA256.txt').write_text(digest + '  ' + output.name + '\n', encoding='utf-8')
+    if args.sync_source:
+        sync_source()
+        print('Synced public source:', OUT / 'source')
     print(verification)
     print('APK:', output, 'bytes:', output.stat().st_size, 'SHA256:', digest)
 

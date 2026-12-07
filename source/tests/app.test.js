@@ -40,11 +40,15 @@ class MiniNode {
 }
 class MiniDocument {
   constructor() {
-    this.nodes = []; this.body = new MiniNode(this, 'body');new MiniNode(this,'header',{class:'app-header'},this.body);
+    this.nodes = []; this.documentElement = { dataset: {}, style: { setProperty() {} } }; this.body = new MiniNode(this, 'body');new MiniNode(this,'header',{class:'app-header'},this.body);
     for (const id of ['main', 'modal-title', 'modal-body', 'modal-close', 'add-event', 'toast']) new MiniNode(this, id.includes('close') || id === 'add-event' ? 'button' : 'div', { id }, this.body);
     new MiniNode(this, 'div', { id: 'modal', class: 'hidden' }, this.body);
     new MiniNode(this, 'button', { id: 'modal-back', class: 'icon hidden' }, this.body);
     new MiniNode(this, 'div', { id: 'photo-lightbox', class: 'lightbox hidden' }, this.body);
+    const prog = new MiniNode(this, 'div', { id: 'progress-overlay', class: 'progress-overlay hidden' }, this.body);
+    new MiniNode(this, 'div', { id: 'progress-title' }, prog);
+    new MiniNode(this, 'div', { id: 'progress-detail' }, prog);
+    new MiniNode(this, 'div', { id: 'progress-bar' }, prog);
     new MiniNode(this, 'div', { class: 'sheet' }, this.body);
     const nav = new MiniNode(this, 'nav', { id: 'nav' }, this.body);
     for (const tab of ['home', 'records', 'stats', 'photos', 'backup']) new MiniNode(this, 'button', { 'data-tab': tab }, nav);
@@ -86,7 +90,10 @@ class MiniDocument {
 function fixture(records) { return { ...C.createEmptyState(), records }; }
 function event(id = 'event-1', interactions = []) { return { id, date: '2026-10-28', event_type: 'performance', event_name: '测试演出', city: '测试城市', venue: '测试场地', ticket_fee: 0, drink_fee: 0, interactions }; }
 function launch(input, options = {}) {
-  const document = new MiniDocument(), writes = [], exports = [], photoRequests=[], photoLimits=[], photoAllowVideos=[], savedPhotos=[], playedVideos=[];
+  const document = new MiniDocument(), writes = [], exports = [], csvExports = [], appearances = [], confirms = [], photoRequests=[], photoLimits=[], photoAllowVideos=[], savedPhotos=[], playedVideos=[];
+  let cleanupCalls = 0;
+  const snapshots = Array.isArray(options.snapshots) ? options.snapshots : [];
+  const snapshotData = options.snapshotData || {};
   const bridge = {
     readState: () => JSON.stringify(input),
     pickPhoto: token=>{photoRequests.push(token);photoLimits.push(1);photoAllowVideos.push(false);},
@@ -97,13 +104,20 @@ function launch(input, options = {}) {
     lastExportTime:()=>options.lastExportTime||0,
     writeState: text => { writes.push(JSON.parse(text)); return '{"ok":true}'; },
     exportBackup: text => { if (Buffer.byteLength(text) > 50 * 1024 * 1024) throw new Error('数据超过 10 MB'); exports.push(text); },
+    exportCsv: (content, filename) => { csvExports.push({ filename, content }); return '{"ok":true}'; },
+    setSystemAppearance: mode => appearances.push(mode),
+    listSnapshots: () => JSON.stringify(snapshots),
+    readSnapshot: id => snapshotData[id] || '',
+    getStorageStats: () => JSON.stringify(options.storageStats || { ok: true, imageCount: 2, videoCount: 1, totalBytes: 4096, unusedCount: 1, unusedBytes: 1024, gcSafe: true }),
+    cleanupUnusedMedia: () => { cleanupCalls++; return JSON.stringify(options.cleanupResult || { ok: true, removedCount: 1, freedBytes: 1024 }); },
     readPreviousState: () => options.previous || '', importBackup() {}
   };
   let sequence=0;
-  const sandbox = { document, AndroidBridge: bridge, console, confirm: () => true, setTimeout: () => 1, clearTimeout() {}, scrollY: 0, scrollTo(x, y) { sandbox.scrollY = Number(y) || 0; }, crypto: { randomUUID: () => '01234567-89ab-cdef-0123-'+String(++sequence).padStart(12,'0') } };
+  const sandbox = { document, AndroidBridge: bridge, console, confirm: msg => { confirms.push(msg); return options.confirmResult !== undefined ? !!options.confirmResult : true; }, setTimeout: () => 1, clearTimeout() {}, scrollY: 0, scrollTo(x, y) { sandbox.scrollY = Number(y) || 0; }, crypto: { randomUUID: () => '01234567-89ab-cdef-0123-'+String(++sequence).padStart(12,'0') } };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(base, 'core.js'), 'utf8'), sandbox);
+  if (options.loadPinyin) vm.runInContext(fs.readFileSync(path.join(base, 'pinyin.js'), 'utf8'), sandbox);
   // Statistics rendering has its own tests. This widget invokes the exact
   // public callback the real ranked-name button uses, with core-derived names.
   sandbox.IdolStats = {
@@ -116,7 +130,7 @@ function launch(input, options = {}) {
   for(const name of ['extras.js','photos.js'])vm.runInContext(fs.readFileSync(path.join(base,name),'utf8'),sandbox);
   vm.runInContext(fs.readFileSync(path.join(base, 'app.js'), 'utf8'), sandbox);
   const get = selector => { const node = document.querySelector(selector); assert.ok(node, 'Missing control: ' + selector); return node; };
-  return { document, sandbox, writes, exports, photoRequests, photoLimits, photoAllowVideos, savedPhotos, playedVideos, get, click: selector => get(selector).click() };
+  return { document, sandbox, writes, exports, csvExports, appearances, confirms, getCleanupCalls: () => cleanupCalls, photoRequests, photoLimits, photoAllowVideos, savedPhotos, playedVideos, get, click: selector => get(selector).click() };
 }
 
 test('UI export preserves a valid near-limit state without pretty-print expansion', () => {
@@ -608,7 +622,7 @@ test('v1.2.3 UI updates: avatars, synced phone picker, settings rename, organize
  const backupHtml=app.get('#main').innerHTML;
  assert.match(backupHtml,/<h1>设置<\/h1>/);
  assert.doesNotMatch(backupHtml,/备份与设置|KEEP YOUR MEMORIES SAFE|完整备份包含活动|使用说明|消费按活动日期/);
- assert.match(backupHtml,/1\.3\.6.*Android 8\.0/);
+ assert.match(backupHtml,/1\.4\.1.*Android 8\.0/);
  assert.doesNotMatch(backupHtml,/导出桌面兼容记录|电脑记录|每月预算/);
  app.click('#backup-organizers');
  app.click('#organizer-create');
@@ -840,7 +854,7 @@ test('v1.3.0 UI updates: search box placement, overview per-member/group/organiz
  assert.ok(recHtml.indexOf('class="filter-grid"')>=0&&recHtml.indexOf('id="search"')>recHtml.indexOf('id="record-organizer"'));
  app.click('[data-event="m-now-1"]');
  assert.match(app.get('#modal-body').innerHTML,/class="card event-detail-card"/);
- assert.match(app.get('#modal-body').innerHTML,/class="detail-line detail-line-chips"><span>主办事务所<\/span>/);
+ assert.match(app.get('#modal-body').innerHTML,/class="detail-line detail-line-chips"><span>主办方<\/span>/);
  assert.doesNotMatch(app.get('#modal-body').innerHTML,/<span>标签<\/span>/);
  app.click('#modal-close');
  // Members & Photos search boxes placed below dropdowns
@@ -1029,6 +1043,7 @@ test('v1.3.2 UI fixes: group cheki deduplication, photo date synchronization on 
 });
 
 test('v1.3.3 UI updates: clickable performing groups & member avatars in event detail, group member distribution breakdown, and modal back stack',()=>{
+ const now=new Date(),month=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
  const input=fixture([
   {...event('ev-133',[
    {type:'cheki',cheki_type:'individual',member:'成员甲',tickets:2,price_per_ticket:80,total_cost:160,participant_groups:[{member:'成员甲',group:'星光团'}]},
@@ -1036,7 +1051,7 @@ test('v1.3.3 UI updates: clickable performing groups & member avatars in event d
    {type:'cheki',cheki_type:'multi',members:['成员甲','成员乙'],tickets:1,price_per_ticket:100,total_cost:100,participant_groups:[{member:'成员甲',group:'星光团'},{member:'成员乙',group:'星光团'}]},
    {type:'cheki',cheki_type:'group',group_name:'星光团',tickets:1,price_per_ticket:150,total_cost:150},
    {type:'phone',cheki_type:'group',group_name:'星光团',tickets:1,price_per_ticket:30,total_cost:30}
-  ]),date:'2026-11-20',event_name:'星光祭',city:'北京',venue:'星光剧场',organizers:['星光社'],performing_groups:['星光团']}
+  ]),date:month+'-05',event_name:'星光祭',city:'北京',venue:'星光剧场',organizers:['星光社'],performing_groups:['星光团']}
  ]);
  input.members=[{name:'成员甲',groups:['星光团']},{name:'成员乙',groups:['星光团']}];
  input.config.group_profiles=[{name:'星光团',organizers:['星光社']}];
@@ -1441,4 +1456,261 @@ test('v1.3.6 scroll & state restoration across group, overview detail, calendar,
  assert.equal(app.get('#modal-title').textContent,'偶活日历');
  assert.equal(sheet.scrollTop,240);
  app.click('#modal-close');
+});
+
+test('v1.4.0 UI: all-event-types host & group-as-host routing, searchable frequency pickers, duplicate event & smart dirty guard', () => {
+ const ym = new Date().toISOString().slice(0, 7);
+ const input = fixture([
+  { ...event('e1', [{ id: 'i1', type: 'cheki', cheki_type: 'individual', member: 'Z高频成员', benefit_format: 'signature', tickets: 2, price_per_ticket: 80, total_cost: 160 }]), date: ym + '-02', organizers: ['Z高频社'], performing_groups: ['Z高频团'], ticket_type: 'S席' },
+  { ...event('e2', [{ id: 'i2', type: 'cheki', cheki_type: 'individual', member: 'Z高频成员', benefit_format: 'signature', tickets: 1, price_per_ticket: 80, total_cost: 80 }]), date: ym + '-03', organizers: ['Z高频社'], performing_groups: ['Z高频团'], ticket_type: 'S席' },
+  { ...event('e3', [{ id: 'i3', type: 'cheki', cheki_type: 'individual', member: 'A低频成员', benefit_format: 'cheki', tickets: 1, price_per_ticket: 50, total_cost: 50 }]), date: ym + '-01', organizers: ['A低频社'], performing_groups: ['A低频团'], ticket_type: 'A席' }
+ ]);
+ input.members = [{ name: 'A低频成员', groups: ['A低频团'] }, { name: 'Z高频成员', groups: ['Z高频团'] }];
+ input.config.group_profiles = [{ name: 'A低频团', organizers: ['A低频社'] }, { name: 'Z高频团', organizers: ['Z高频社'] }];
+ const app = launch(input, { loadPinyin: true });
+
+ // 1. bonus_only supports organizer & selecting a group as host
+ app.click('#add-event');
+ app.get('#e-type').value = 'bonus_only';
+ app.get('#e-type').dispatch('change');
+ assert.ok(app.document.querySelector('#e-organizer'), 'bonus_only must expose organizer input');
+ const orgHtml = app.get('#organizers').innerHTML;
+ assert.ok(orgHtml.indexOf('Z高频社') < orgHtml.indexOf('A低频社'), 'organizers picker sorts by frequency desc');
+ assert.ok(orgHtml.includes('Z高频团'), 'host picker includes groups as well as agencies');
+ const perfHtml = app.get('#performers').innerHTML;
+ assert.ok(perfHtml.indexOf('Z高频团') < perfHtml.indexOf('A低频团'), 'performing groups sorted by frequency desc');
+ app.get('#e-name').value = '团体单独特典会';
+ app.get('#e-organizer').value = 'Z高频团';
+ app.click('#save-event');
+ const created = app.writes.at(-1).records.find(r => r.event_name === '团体单独特典会');
+ assert.equal(created.event_type, 'bonus_only');
+ assert.deepEqual(created.organizers, ['Z高频团']);
+
+ // Clicking a group host chip in Event Detail routes directly to Group Detail with hosted events section
+ app.click('[data-event="' + created.id + '"]');
+ assert.match(app.get('#modal-body').innerHTML, /class="detail-line detail-line-chips"><span>主办方<\/span>/);
+ app.click('[data-event-organizer="0"]');
+ assert.match(app.get('#modal-title').textContent, /Z高频团 · 团体/);
+ assert.match(app.get('#modal-body').innerHTML, /主办活动/);
+ app.click('#modal-close');
+
+ // 2. Duplicate event copies structure cleanly & dirty guard only prompts when edited
+ app.click('[data-event="e1"]');
+ app.click('#duplicate-event');
+ assert.match(app.get('#modal-title').textContent, /复制并新建活动/);
+ // Closing untouched duplicated/edit form asks no confirm? Check untouched editEvent first:
+ app.click('#modal-close');
+ const confirmsBeforeUntouched = app.confirms.length;
+ app.click('[data-event="e1"]');
+ app.click('#edit-basics');
+ app.click('#modal-close');
+ assert.equal(app.confirms.length, confirmsBeforeUntouched, 'untouched editEvent closes without dirty confirm');
+ app.click('[data-event="e1"]');
+ app.click('#edit-basics');
+ app.get('#e-name').value = '已改动标题';
+ app.get('#e-name').dispatch('input');
+ app.click('#modal-close');
+ assert.equal(app.confirms.length, confirmsBeforeUntouched + 1, 'edited form triggers dirty close confirmation');
+
+ // 3. Modal pickers (#ticket-types in event form, #names in item form) sort by frequency desc
+ app.click('#add-event');
+ const ticketsHtml = app.get('#ticket-types').innerHTML;
+ assert.ok(ticketsHtml.indexOf('S席') < ticketsHtml.indexOf('A席'));
+ app.click('#modal-close');
+ app.click('[data-event="e1"]');
+ app.click('#add-item');
+ const namesHtml = app.get('#names').innerHTML;
+ assert.ok(namesHtml.indexOf('Z高频成员') < namesHtml.indexOf('A低频成员'));
+ app.click('#modal-close');
+
+ // 4. Searchable select pickers (quick member event, member merge & price preset) filter by keyword and pinyin
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-member-profile="A低频成员"]');
+ app.click('#quick-member');
+ assert.ok(app.document.querySelector('#quick-event-search'));
+ app.get('#quick-event-search').value = 'ceshi';
+ app.get('#quick-event-search').dispatch('input');
+ assert.match(app.get('#quick-event').innerHTML, /测试演出/);
+ app.click('#modal-close');
+
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-member-profile="A低频成员"]');
+ app.click('#edit-profile');
+ app.click('#merge-profile');
+ assert.ok(app.document.querySelector('#merge-member-target-search'));
+ app.get('#merge-member-target-search').value = 'gaopin';
+ app.get('#merge-member-target-search').dispatch('input');
+ assert.match(app.get('#merge-member-target').innerHTML, /Z高频成员/);
+ assert.doesNotMatch(app.get('#merge-member-target').innerHTML, /其它不存在/);
+ app.click('#modal-close');
+
+ app.click('#nav [data-tab=backup]');
+ app.click('#backup-pricing');
+ app.click('#add-price');
+ app.get('#preset-scope').value = 'member';
+ app.get('#preset-scope').dispatch('change');
+ assert.ok(app.document.querySelector('#preset-target-search'));
+ app.get('#preset-target-search').value = 'gaopin';
+ app.get('#preset-target-search').dispatch('input');
+ assert.match(app.get('#preset-target').innerHTML, /Z高频成员/);
+ app.click('#modal-close');
+});
+
+test('v1.4.0 UI: records/album filters, photo reorder & lightbox nav, social copy/chips, location manager, CSV, snapshots, storage GC, progress & theme', () => {
+ const ym = new Date().toISOString().slice(0, 7);
+ const img1 = 'data:image/png;base64,AAAA';
+ const vid1 = 'data:video/mp4;base64,BBBB';
+ const input = fixture([
+  { ...event('rec-cheap', [{ id: 'it1', type: 'cheki', member: '星光甲', tickets: 1, price_per_ticket: 50, total_cost: 50, attachments: [{ id: 'p1', data: img1, caption: '图一' }, { id: 'p2', data: img1, caption: '图二' }] }]), date: ym + '-02', city: '上海', venue: '老场馆A', tags: ['夜场'], performing_groups: ['星光团'] },
+  { ...event('rec-video', [{ id: 'it2', type: 'phone', member: '星光甲', tickets: 1, price_per_ticket: 200, total_cost: 200, attachments: [{ id: 'v1', data: vid1, media_type: 'video', caption: '视频一' }] }]), date: '2025-08-05', city: '上海', venue: '老场馆B', tags: ['昼场'], performing_groups: ['星光团'] }
+ ]);
+ input.members = [{ name: '星光甲', groups: ['星光团'], social_accounts: [{ platform: '微博', account: '@xga' }, { platform: 'X', account: '@xga_jp' }] }];
+ input.config.group_profiles = [{ name: '星光团', organizers: ['星光社'] }];
+ const snapState = JSON.stringify({ ...input, records: [input.records[0]] });
+ const app = launch(input, {
+  realStats: true,
+  snapshots: [
+   { id: 'snap-01.json', savedAt: Date.now() - 3600000, records: 1, members: 1 },
+   { id: 'snap-02.json', savedAt: Date.now() - 7200000, records: 2, members: 1 }
+  ],
+  snapshotData: { 'snap-01.json': snapState, 'snap-02.json': JSON.stringify(input) },
+  storageStats: { ok: true, imageCount: 2, videoCount: 1, totalBytes: 4096, unusedCount: 2, unusedBytes: 2048, gcSafe: true },
+  cleanupResult: { ok: true, removedCount: 2, freedBytes: 2048 }
+ });
+
+ // 1. Records sort, media filter & tag filter
+ app.click('#nav [data-tab=records]');
+ app.click('[data-period=all]');
+ app.get('#record-sort').value = 'cost_desc';
+ app.get('#record-sort').dispatch('change');
+ let cards = app.document.querySelectorAll('[data-event]');
+ assert.equal(cards[0].dataset.event, 'rec-video');
+ app.get('#record-media').value = 'video';
+ app.get('#record-media').dispatch('change');
+ assert.equal(app.document.querySelectorAll('[data-event]').length, 1);
+ app.get('#record-media').value = 'any';
+ app.get('#record-media').dispatch('change');
+ app.get('#record-tag').value = '夜场';
+ app.get('#record-tag').dispatch('change');
+ assert.equal(app.document.querySelectorAll('[data-event]').length, 1);
+
+ // 2. Attachment reorder & multi-photo lightbox navigation
+ app.click('[data-event="rec-cheap"]');
+ app.click('[data-edit-item]');
+ assert.equal(app.document.querySelectorAll('[data-photo-move="0:1"]').length >= 1, true);
+ app.click('[data-photo-move="0:1"]');
+ app.click('#save-item');
+ assert.equal(app.writes.at(-1).records[0].interactions[0].attachments[0].caption, '图二');
+ app.click('[data-photo-view="item-photo-0-0"]');
+ app.click('#preview-fullscreen');
+ assert.ok(app.document.querySelector('#lightbox-nav-info'));
+ assert.match(app.get('#photo-lightbox').innerHTML, /1 \/ 2/);
+ app.click('#lightbox-next');
+ assert.match(app.get('#photo-lightbox').innerHTML, /2 \/ 2/);
+ app.click('#lightbox-close');
+ app.click('#modal-close');
+
+ // 3. Album media-type chips & year dropdown
+ app.click('#nav [data-tab=photos]');
+ app.click('[data-album-media="video"]');
+ assert.match(app.get('#album-results').innerHTML, /2025-08-05/);
+ assert.equal(app.document.querySelectorAll('[data-album-photo]').length, 1);
+ app.click('[data-album-media="image"]');
+ assert.doesNotMatch(app.get('#album-results').innerHTML, /2025-08-05/);
+ assert.equal(app.document.querySelectorAll('[data-album-photo]').length, 2);
+ app.get('#album-year').value = '2025';
+ app.get('#album-year').dispatch('change');
+ app.click('[data-album-media="all"]');
+ assert.match(app.get('#album-results').innerHTML, /2025-08-05/);
+ assert.equal(app.document.querySelectorAll('[data-album-photo]').length, 1);
+
+ // 4. Social copy button & quick platform chips
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-member-profile="星光甲"]');
+ assert.ok(app.document.querySelectorAll('[data-copy-social]').length >= 1);
+ app.click('#edit-profile');
+ assert.ok(app.document.querySelectorAll('[data-quick-social]').length >= 3);
+ app.click('[data-quick-social]');
+ assert.match(app.get('#social-accounts').innerHTML, /微博/);
+ app.click('#modal-close');
+
+ // 5. Footprints location manager (batch rename)
+ app.click('[data-stats-section=footprints]');
+ app.click('#footprints-manage-locations');
+ app.click('[data-loc-edit="0"]');
+ app.get('#loc-new-name').value = '新大场地';
+ app.click('#confirm-loc-rename');
+ assert.ok(app.writes.at(-1).records.some(r => r.venue === '新大场地'));
+ app.click('#modal-close');
+
+ // 6. Settings: storage stats & cleanup, CSV export, 5-snapshot restore, progress overlay, dark system appearance & annual review
+ app.click('#nav [data-tab=backup]');
+ assert.match(app.get('#storage-stats-panel').innerHTML, /清理未引用媒体/);
+ app.click('#cleanup-media');
+ assert.equal(app.getCleanupCalls(), 1);
+ app.click('#export-csv');
+ assert.ok(app.document.querySelector('#confirm-export-csv'));
+ app.click('#confirm-export-csv');
+ assert.equal(app.csvExports.length, 1);
+ assert.ok(app.csvExports[0].content.startsWith('\uFEFF'));
+ app.click('#restore-previous');
+ assert.ok(app.document.querySelector('[data-snapshot-id="snap-01.json"]'));
+ app.click('[data-snapshot-id="snap-01.json"]');
+ assert.match(app.get('#modal-body').innerHTML, /1 条 \/ 1 条/);
+ app.click('#replace-import');
+ assert.equal(app.writes.at(-1).records.length, 1);
+
+ // Theme dark mode syncs native appearance
+ app.click('#backup-preferences');
+ app.get('#pref-theme').value = 'dark';
+ app.click('#save-preferences');
+ assert.equal(app.appearances.at(-1), true);
+
+ // Native progress callback updates overlay
+ app.sandbox.window.onNativeProgress({ action: 'export', done: 3, total: 10, finished: false });
+ assert.equal(app.get('#progress-overlay').classList.contains('hidden'), false);
+ assert.match(app.get('#progress-detail').textContent, /3 \/ 10/);
+ app.sandbox.window.onNativeProgress({ finished: true });
+ assert.equal(app.get('#progress-overlay').classList.contains('hidden'), true);
+
+ // Annual review modal includes export card button
+ app.click('#nav [data-tab=stats]');
+ app.click('[data-stats-section=overview]');
+ app.click('[data-stats-action=annual]');
+ assert.ok(app.document.querySelector('#export-annual-card'));
+ app.click('#modal-close');
+});
+
+test('v1.4.1 UI: main-page zoom lock in viewport/CSS/WebView and video lightbox zoom controls', () => {
+ const html = fs.readFileSync(path.join(base, 'index.html'), 'utf8');
+ assert.match(html, /name="viewport"[^>]*maximum-scale=1/);
+ assert.match(html, /name="viewport"[^>]*user-scalable=no/);
+
+ const css = fs.readFileSync(path.join(base, 'style.css'), 'utf8');
+ assert.match(css, /html\s*\{[^}]*touch-action:\s*pan-x pan-y/);
+ assert.match(css, /body\s*\{[^}]*touch-action:\s*pan-x pan-y/);
+ assert.match(css, /\.lightbox-stage\s*\{[^}]*touch-action:\s*none/);
+
+ const mainJava = fs.readFileSync(path.resolve(__dirname, '../app/src/main/java/cn/local/idoltracker/MainActivity.java'), 'utf8');
+ assert.ok(mainJava.includes('settings.setSupportZoom(false)'));
+ assert.ok(mainJava.includes('settings.setBuiltInZoomControls(false)'));
+ assert.ok(mainJava.includes('settings.setDisplayZoomControls(false)'));
+
+ const ym = new Date().toISOString().slice(0, 7);
+ const vid = 'data:video/mp4;base64,AAAA';
+ const input = fixture([
+  { ...event('ev-v', [{ id: 'it-v', type: 'phone', member: '星光甲', tickets: 1, price_per_ticket: 50, total_cost: 50, attachments: [{ id: 'vid-1', data: vid, media_type: 'video', caption: '视频Zoom' }] }]), date: ym + '-05', performing_groups: ['星光团'] }
+ ]);
+ const app = launch(input);
+ app.click('#nav [data-tab=photos]');
+ app.click('[data-album-photo="0"]');
+ app.click('#album-fullscreen');
+ assert.match(app.get('#photo-lightbox').innerHTML, /<video id="lightbox-video"[^>]+controls/);
+ assert.equal(app.get('#lightbox-zoom-reset').textContent, '100%');
+ app.click('#lightbox-zoom-in');
+ assert.equal(app.get('#lightbox-zoom-reset').textContent, '150%');
+ assert.equal(app.get('#lightbox-video').style.transform, 'translate3d(0px,0px,0) scale(1.5)');
+ app.click('#lightbox-zoom-out');
+ assert.equal(app.get('#lightbox-zoom-reset').textContent, '100%');
+ app.click('#lightbox-close');
 });
